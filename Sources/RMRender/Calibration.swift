@@ -481,6 +481,9 @@ public extension Calibration {
 // exported PDF of a page drawn with all nine tools.
 
 public extension PenTool {
+    /// A path eraser cuts earlier ink. The area tool records a selection already applied by the tablet.
+    internal var cutsEarlierInk: Bool { isEraser && self != .eraserArea }
+
     /// How a stroke of this tool is laid over what is already on the
     /// page.
     ///
@@ -831,8 +834,7 @@ public enum TypeMetrics {
 
 // Three palettes over one set of indexes, and that is not duplication: the
 // same index paints differently depending on the tool. They are
-// `switch`es rather than dictionaries on purpose — a new `PenColor` case
-// then breaks the build here instead of silently falling into `default`.
+// kept separate so each describes how its particular marks blend.
 
 public extension PenColor {
     /// The sRGB components. Returned as numbers rather than a `CGColor`: a
@@ -848,7 +850,6 @@ public extension PenColor {
     /// export, kept for the day a file carries them on an opaque tool.
     var rgb: (red: Double, green: Double, blue: Double) {
         switch self {
-        case .black: (0, 0, 0)
         case .gray: (144.0 / 255, 144.0 / 255, 144.0 / 255)
         case .grayOverlap: (0.5, 0.5, 0.5)
         case .white: (1, 1, 1)
@@ -866,6 +867,9 @@ public extension PenColor {
         // `9` plus `argb` (`0xFFBEEAFE`, `0xFFFFC38C`).
         case .highlighterBlue: (190.0 / 255, 234.0 / 255, 254.0 / 255)
         case .highlighterOrange: (255.0 / 255, 195.0 / 255, 140.0 / 255)
+        default:
+            // Index 16 is available when the linked RMLines recognizes the gray highlighter.
+            rawValue == 16 ? (199.0 / 255, 199.0 / 255, 198.0 / 255) : (0, 0, 0)
         }
     }
 

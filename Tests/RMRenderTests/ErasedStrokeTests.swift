@@ -255,3 +255,23 @@ func maskUnderAnEmptyClipPaintsNothing() throws {
     mask(nothing, fill: 0).write(into: stream)
     #expect(stream.isEmpty, "a mask of nothing was written, or named")
 }
+
+@Test(.enabled(if: PenTool(rawValue: 22) != nil))
+func maskedEraserCutsEarlierInkInBitmapAndPDF() throws {
+    let maskTool = try #require(PenTool(rawValue: 22))
+    let gray = try #require(PenColor(rawValue: 16))
+    let ink = band(.fineliner2, from: -8, to: 8)
+    let before = try renders(of: page([witness]))
+    let sample = StrokePoint(x: 0, y: 600, width: 400, pressure: 255)
+    for points in [[sample], [sample, StrokePoint(x: 50, y: 600, width: 400, pressure: 255)]] {
+        let mask = Stroke(tool: maskTool, color: .black, thicknessScale: 1, points: points)
+        let marks = page([ink, mask, witness])
+        #expect(MarkContentStream.build(marks, mediaBox: CGRect(origin: .zero, size: canvas)) == nil)
+        for (index, drawn) in try renders(of: marks).enumerated() {
+            #expect(differing(drawn.pixels, before[index].pixels) == 0, "\(drawn.name)")
+        }
+        let restored = try pixels(PageRenderer.image(page: page([mask, ink, witness]), pageSize: canvas))
+        #expect(differing(restored, before[0].pixels) > 0)
+    }
+    #expect(gray.highlightRGB == (199.0 / 255, 199.0 / 255, 198.0 / 255))
+}

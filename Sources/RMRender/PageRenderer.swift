@@ -868,14 +868,21 @@ public enum PageRenderer {
     /// outline of every stroke drawn **before** it, and a stroke drawn
     /// after is untouched, exactly as on the tablet.
     ///
-    /// Only tool 6. The area eraser is tool 8 and takes nothing off — its
+    /// Tools 6 and 22 erase earlier ink. The area eraser is tool 8 and takes nothing off — its
     /// page in a Move export of `Fixture 13` came back whole where the
     /// other came back with half the ink gone.
     private static func erasers(of placed: [Stroke], pageSize: CGSize) -> [(position: Int, band: CGPath)] {
         placed.enumerated().compactMap { position, stroke in
-            stroke.tool == .eraser && stroke.points.count > 1
-                ? (position: position, band: outline(of: stroke, pageSize: pageSize))
-                : nil
+            guard stroke.tool?.cutsEarlierInk == true else { return nil }
+            if stroke.tool != .eraser, stroke.points.count == 1, let point = stroke.points.first {
+                let center = convert(point, pageSize: pageSize)
+                let diameter = CGFloat(point.lineWidth)
+                let rect = CGRect(x: center.x - diameter / 2, y: center.y - diameter / 2,
+                                  width: diameter, height: diameter)
+                return (position, CGPath(ellipseIn: rect, transform: nil))
+            }
+            guard stroke.points.count > 1 else { return nil }
+            return (position, outline(of: stroke, pageSize: pageSize))
         }
     }
 
