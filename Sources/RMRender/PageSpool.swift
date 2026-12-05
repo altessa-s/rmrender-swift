@@ -64,6 +64,8 @@ final class PageSpool: Sendable {
         var descriptor: Int32?
         /// The file would not open: nothing more goes to it.
         var fileRefused = false
+        /// Opening succeeded but unlinking failed. Retry removing the empty file at teardown.
+        var emptyFile: String?
         /// Bytes reserved in the file so far — written, or being written.
         var fileLength: Int64 = 0
     }
@@ -76,7 +78,17 @@ final class PageSpool: Sendable {
     }
 
     deinit {
-        if let descriptor = state.withLock({ $0.descriptor }) { close(descriptor) }
+        let (descriptor, emptyFile) = state.withLock { ($0.descriptor, $0.emptyFile) }
+        if let descriptor { close(descriptor) }
+        if let emptyFile { Self.removeEmptyFile(at: emptyFile) }
+    }
+
+    static func removeEmptyFile(at path: String, log: (@autoclosure () -> String) -> Void = RMRenderLog.pageError) {
+        guard unlink(path) != 0 else { return }
+        let failure = errno
+        if failure != ENOENT {
+            log("render: could not remove the empty page spool (errno \(failure))")
+        }
     }
 
     /// Keeps `data` as the bytes of the page at `position`. A page put twice
@@ -144,7 +156,15 @@ final class PageSpool: Sendable {
             RMRenderLog.pageError("render: the page spool did not open (errno \(errno)) — pages are fetched again to be drawn")
             return nil
         }
-        unlink(path)
+        // A directory can allow creation while refusing deletion. Keep page bytes out of any named file.
+        guard unlink(path) == 0 else {
+            let failure = errno
+            close(descriptor)
+            state.emptyFile = path
+            state.fileRefused = true
+            RMRenderLog.pageError("render: the page spool could not be unlinked (errno \(failure)) — pages are fetched again")
+            return nil
+        }
         state.descriptor = descriptor
         return descriptor
     }

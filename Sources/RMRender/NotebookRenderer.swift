@@ -179,18 +179,13 @@ public struct NotebookRenderer: Sendable {
             onUnreadable: onUnreadable
         )
         let unfetched = try await RenderWork.detachedWaiting { [self] in
-            do {
-                return try await draw(
-                    work, documentID: documentID, paper: paper, author: author, unfetchedPages: unfetchedPages,
-                    into: PDFSink(url: output)
-                )
-            } catch {
-                // A cancelled or failed render leaves a truncated PDF behind,
-                // and a truncated PDF at the path the caller asked for is
-                // worse than nothing: it opens, and it is wrong.
-                try? FileManager.default.removeItem(at: output)
-                throw error
-            }
+            let staged = try StagedPDF(for: output)
+            let unfetched = try await draw(
+                work, documentID: documentID, paper: paper, author: author, unfetchedPages: unfetchedPages,
+                into: PDFSink(url: staged.url)
+            )
+            try staged.install(at: output)
+            return unfetched
         }
         Self.report(
             unfetched: work.unfetched.union(unfetched), of: work, documentID: documentID,
@@ -348,9 +343,10 @@ public struct NotebookRenderer: Sendable {
     /// that does not would cost every page for nothing.
     public func pageGeometry(index: DocumentFiles, owner: String?) async -> PageGeometry {
         let pageEntries = index.files.filter { $0.fileExtension == "rm" }
-        let layout = await layout(pageEntries, index: index, owner: owner)
+        let content = try? await blobs.content(in: index, owner: owner)
+        let layout = layout(pageEntries, content: content)
         var declared: CGSize?
-        for page in layout.pages.filter({ $0.entry != nil }).prefix(3) {
+        for page in layout.pages.lazy.filter({ $0.entry != nil }).prefix(3) {
             guard let entry = page.entry,
                   let data = try? await blobs.data(hash: entry.hash, name: entry.name, owner: owner),
                   let parsed = try? RMParser.parsePage(data)
@@ -657,10 +653,10 @@ public struct NotebookRenderer: Sendable {
         keep: @escaping @Sendable (RMPage) -> Kept
     ) async throws -> Walk<Kept> {
         let pageEntries = index.files.filter { $0.fileExtension == "rm" }
-        let layout = await layout(
+        let content = try await blobs.content(in: index, owner: documentID)
+        let layout = layout(
             pageEntries,
-            index: index,
-            owner: documentID,
+            content: content,
             includesUnlistedPages: includesUnlistedPages,
             maximumPages: maximumPages
         )
@@ -901,7 +897,7 @@ public struct NotebookRenderer: Sendable {
         // carry a scene size — which is the ordinary case, and the reason this
         // precedence exists — would otherwise have its turn silently overruled
         // and come out upright.
-        let fetched = await assets(Set(pages.flatMap(\.imageFiles)), index: index, owner: documentID)
+        let fetched = try await assets(Set(pages.lazy.flatMap(\.imageFiles)), index: index, owner: documentID)
         let images = PageAssets.decoded(fetched, channel: "render")
         let holes = PageAssets.holes(in: pages.map(\.imageFiles), available: Set(images.keys))
         if holes.pages > 0 { onMissingImages(holes.pages, holes.images) }
@@ -965,10 +961,10 @@ public struct NotebookRenderer: Sendable {
         includesUnlistedPages: Bool = true
     ) async -> [OrderedPage] {
         let pageEntries = index.files.filter { $0.fileExtension == "rm" }
-        return await layout(
+        let content = try? await blobs.content(in: index, owner: nil)
+        return layout(
             pageEntries,
-            index: index,
-            owner: nil,
+            content: content,
             includesUnlistedPages: includesUnlistedPages,
             maximumPages: maximumPages
         ).pages.map {
@@ -986,8 +982,8 @@ public struct NotebookRenderer: Sendable {
         _ wanted: Set<String>,
         index: DocumentFiles,
         owner: String?
-    ) async -> [String: Data] {
-        await PageAssets.gather(wanted, index: index, channel: "render") { entry in
+    ) async throws -> [String: Data] {
+        try await PageAssets.gather(wanted, index: index, channel: "render") { entry in
             try await blobs.data(hash: entry.hash, name: entry.name, owner: owner)
         }
     }
@@ -1040,31 +1036,25 @@ public struct NotebookRenderer: Sendable {
         }
     }
 
-    /// `owner` is the document the `.content` blob belongs to, for a caller
-    /// that keeps a cache — `nil` from the two public questions below, which
-    /// are asked about a document nobody is rendering.
-    ///
     /// `includesUnlistedPages` drops the page files a page list leaves out;
     /// where there is no page list at all — no `.content`, one that does not
     /// parse, one that names nothing — every page file is the document and
     /// none of them is unlisted. `maximumPages` is the cut, made last.
     private func layout(
         _ entries: [DocumentFile],
-        index: DocumentFiles,
-        owner: String?,
+        content: Data?,
         includesUnlistedPages: Bool = true,
         maximumPages: Int? = nil
-    ) async -> Layout {
-        await uncappedLayout(entries, index: index, owner: owner, includesUnlistedPages: includesUnlistedPages)
+    ) -> Layout {
+        uncappedLayout(entries, data: content, includesUnlistedPages: includesUnlistedPages)
             .capped(at: maximumPages)
     }
 
     private func uncappedLayout(
         _ entries: [DocumentFile],
-        index: DocumentFiles,
-        owner: String?,
+        data: Data?,
         includesUnlistedPages: Bool
-    ) async -> Layout {
+    ) -> Layout {
         // `isLandscape` is a parameter rather than a constant `false` because
         // this fallback is reached with a `.content` in hand as well — one
         // that named no pages. Losing the switch there would leave the
@@ -1081,11 +1071,7 @@ public struct NotebookRenderer: Sendable {
             )
         }
 
-        guard let contentEntry = index.file(withExtension: "content"),
-              let data = try? await blobs.data(
-                  hash: contentEntry.hash, name: contentEntry.name, owner: owner
-              )
-        else {
+        guard let data else {
             RMRenderLog.pageDebug("render: document has no .content — no templates")
             return inIndexOrder()
         }
@@ -1177,13 +1163,16 @@ public struct NotebookRenderer: Sendable {
             byPageID[entry.fileBaseName] = entry
         }
 
-        let listed = PageOrder.unique(pages)
-        let sorted = listed.map { (entry: byPageID[$0.id], template: $0.template, redir: $0.redir) }
-        guard includesUnlisted else { return sorted }
-        let taken = Set(listed.map(\.id))
-        let missing = unique(entries)
-            .filter { !taken.contains($0.fileBaseName) && !deleted.contains($0.fileBaseName) }
-            .map { (entry: Optional($0), template: String?.none, redir: Int?.none) }
+        let sorted = PageOrder.unique(pages).map {
+            (entry: byPageID.removeValue(forKey: $0.id), template: $0.template, redir: $0.redir)
+        }
+        // An ordinary notebook lists every page. Only recovered files need filename ordering.
+        guard includesUnlisted, !byPageID.isEmpty else { return sorted }
+        let unlisted = entries.filter {
+            let id = $0.fileBaseName
+            return byPageID[id] != nil && !deleted.contains(id)
+        }
+        let missing = unique(unlisted).map { (entry: Optional($0), template: String?.none, redir: Int?.none) }
         return sorted + missing
     }
 

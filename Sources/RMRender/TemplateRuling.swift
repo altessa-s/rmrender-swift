@@ -33,31 +33,41 @@ extension TemplateStore {
     /// staff are left out by the measurement rather than by a list of
     /// names.
     public func ruledTemplates(pageSize: CGSize) -> [RuledTemplate] {
-        ruled.withLock { cache in
-            let key = Self.key(pageSize)
-            if let known = cache[key] { return known }
-            let found = availableNames().compactMap { name -> RuledTemplate? in
-                guard let template = template(named: name), !template.isLandscape,
-                      let shelves = template.categories,
-                      !Self.writableCategories.isDisjoint(with: shelves),
-                      let ruling = ruling(named: name, pageSize: pageSize)
-                else { return nil }
-                return RuledTemplate(name: name, title: template.name, ruling: ruling)
-            }
-            .sorted { ($0.ruling.pitch, $0.title) < ($1.ruling.pitch, $1.title) }
-            cache[key] = found
-            return found
+        guard let size = Self.scanSize(pageSize) else { return [] }
+        let key = Self.key(size)
+        if let known = ruled.withLock({ $0[key] }) { return known }
+
+        // Enumeration calls the host's template source, which may itself consult this store.
+        let found = availableNames().compactMap { name -> RuledTemplate? in
+            guard let template = template(named: name), !template.isLandscape,
+                  let shelves = template.categories,
+                  !Self.writableCategories.isDisjoint(with: shelves),
+                  let ruling = ruling(named: name, pageSize: pageSize)
+            else { return nil }
+            return RuledTemplate(name: name, title: template.name, ruling: ruling)
         }
+        .sorted { ($0.ruling.pitch, $0.title) < ($1.ruling.pitch, $1.title) }
+        ruled.withLock { $0[key] = found }
+        return found
     }
 
     /// The ruling of one template, or nothing where its lines do not run
     /// evenly down the page.
     public func ruling(named name: String, pageSize: CGSize) -> Ruling? {
-        let key = "\(name)|\(Self.key(pageSize))"
+        guard let size = Self.scanSize(pageSize) else { return nil }
+        let key = "\(name)|\(Self.key(size))"
         if let known = rulings.withLock({ $0[key] }) { return known }
-        let measured = template(named: name).flatMap { TemplateScan.ruling(of: $0, pageSize: pageSize) }
+        let measured = template(named: name).flatMap { TemplateScan.ruling(of: $0, pageSize: size) }
         rulings.withLock { $0[key] = measured }
         return measured
+    }
+
+    /// Key and scan the same raster. Rounding can take a positive side down to zero.
+    private static func scanSize(_ size: CGSize) -> CGSize? {
+        let rounded = CGSize(width: size.width.rounded(), height: size.height.rounded())
+        guard PageRenderer.plausibleCanvas(rounded) != nil,
+              rounded.width * rounded.height <= CGFloat(PageRenderer.maximumPagePixels) else { return nil }
+        return rounded
     }
 
     private static func key(_ size: CGSize) -> String {

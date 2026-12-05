@@ -66,6 +66,7 @@ private struct FlakyBlobs: PageBlobs {
     let blobs: [String: Data]
     let failures: [String: FetchFailure]
     let counts = FetchCounts()
+    var originalFile: BlobFile?
 
     func data(hash: String, name: String, owner: String?) async throws -> Data {
         let attempt = counts.next(name)
@@ -98,6 +99,7 @@ private struct FlakyBlobs: PageBlobs {
         size: Int64,
         onProgress: @escaping @Sendable (Int64, Int64) -> Void
     ) async throws -> BlobFile {
+        if let originalFile { return originalFile }
         guard let bytes = blobs[hash] else { throw RenderError.malformedPage(name) }
         let url = FileManager.default.temporaryDirectory.appending(path: "rmrender-flaky-\(UUID().uuidString).pdf")
         try bytes.write(to: url)
@@ -877,4 +879,138 @@ func placeholdersAreTheSameInEveryProcess() async throws {
             #expect(InkTesting.normalized(try Data(contentsOf: output.appending(path: name))) == expected, "\(name), run \(run)")
         }
     }
+}
+
+@Test("A directory supplied as a PDF destination keeps its contents", arguments: ["page", "notebook", "copy", "redraw"])
+func exportPreservesDirectory(_ route: String) async throws {
+    let folder = temporaryPDF()
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let marker = folder.appending(path: "existing")
+    let bytes = Data("previous contents".utf8)
+    try bytes.write(to: marker)
+    let (index, store) = document([("doc.pdf", try originalPDF(pages: 1))])
+    let blobs = FlakyBlobs(blobs: store, failures: [:])
+
+    await #expect(throws: (any Error).self) {
+        switch route {
+        case "page": try PageRenderer.pdf(pages: [], to: folder)
+        case "notebook": try await NotebookRenderer(blobs: blobs).renderPDF(documentID: "doc", index: index, to: folder)
+        default:
+            try await AnnotatedPDFRenderer(blobs: blobs).renderPDF(
+                documentID: "doc", index: index, to: folder, allowOverlay: route == "copy"
+            )
+        }
+    }
+    #expect(try Data(contentsOf: marker) == bytes)
+}
+
+@Test("A strict fetch failure while drawing preserves the preceding export", arguments: ["notebook", "overlay", "redraw"])
+func failedExportPreservesFile(_ route: String) async throws {
+    let output = temporaryPDF()
+    defer { try? FileManager.default.removeItem(at: output) }
+    let bytes = Data("previous export".utf8)
+    try bytes.write(to: output)
+    let (index, store) = document(route == "notebook" ? notebook() : try annotated())
+    let blobs = FlakyBlobs(blobs: store, failures: ["doc/p\(lost).rm": .afterFirst])
+
+    await #expect(throws: PageFetchError.self) {
+        if route == "notebook" {
+            try await NotebookRenderer(blobs: blobs, spooling: nil)
+                .renderPDF(documentID: "doc", index: index, to: output, unfetchedPages: .strict)
+        } else {
+            try await AnnotatedPDFRenderer(blobs: blobs, nativeRunPages: 1, spooling: nil).renderPDF(
+                documentID: "doc", index: index, to: output, allowOverlay: route == "overlay", unfetchedPages: .strict
+            )
+        }
+    }
+    #expect(try Data(contentsOf: output) == bytes)
+}
+
+@Test("A cancelled metadata fetch propagates from both document renderers")
+func metadataCancellationPropagates() async throws {
+    let (index, store) = document(try annotated())
+    let blobs = FlakyBlobs(blobs: store, failures: ["doc.content": .cancellation])
+    await #expect(throws: CancellationError.self) {
+        _ = try await NotebookRenderer(blobs: blobs).parsed(documentID: "doc", index: index)
+    }
+    await #expect(throws: CancellationError.self) {
+        _ = try await AnnotatedPDFRenderer(blobs: blobs).marks(documentID: "doc", index: index)
+    }
+}
+
+@Test("Cleaning up a failed PDF download cannot delete a directory supplied by the provider")
+func temporaryOriginalMustBeAFile() async throws {
+    let folder = temporaryPDF()
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let marker = folder.appending(path: "existing")
+    try Data([42]).write(to: marker)
+    let (index, store) = document([("doc.pdf", Data())])
+    let blobs = FlakyBlobs(blobs: store, failures: [:], originalFile: BlobFile(url: folder, isTemporary: true))
+
+    await #expect(throws: RenderError.self) {
+        _ = try await AnnotatedPDFRenderer(blobs: blobs).marks(documentID: "doc", index: index)
+    }
+    #expect(try Data(contentsOf: marker) == Data([42]))
+}
+
+@Test("A temporary original at the output path survives an unmarked export")
+func inPlaceTemporaryOriginal() async throws {
+    let output = temporaryPDF()
+    defer { try? FileManager.default.removeItem(at: output) }
+    let bytes = try originalPDF(pages: 1)
+    try bytes.write(to: output)
+    let (index, store) = document([("doc.pdf", bytes)])
+    let blobs = FlakyBlobs(blobs: store, failures: [:], originalFile: BlobFile(url: output, isTemporary: true))
+    try await AnnotatedPDFRenderer(blobs: blobs).renderPDF(documentID: "doc", index: index, to: output)
+    #expect(try Data(contentsOf: output) == bytes)
+}
+
+@Test("Replacing a private PDF preserves its permissions")
+func replacingPrivatePDFKeepsPermissions() throws {
+    let output = temporaryPDF()
+    defer { try? FileManager.default.removeItem(at: output) }
+    try Data("previous export".utf8).write(to: output)
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: output.path)
+
+    try PageRenderer.pdf(pages: [], to: output)
+    #expect(CGPDFDocument(output as CFURL)?.numberOfPages == 1)
+    let attributes = try FileManager.default.attributesOfItem(atPath: output.path)
+    #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+}
+
+@Test("Cleaning up a non-file blob leaves the matching local path alone")
+func temporaryOriginalIgnoresNonFileURL() throws {
+    let local = temporaryPDF()
+    defer { try? FileManager.default.removeItem(at: local) }
+    let bytes = Data("local contents".utf8)
+    try bytes.write(to: local)
+    var remote = URLComponents()
+    remote.scheme = "https"
+    remote.host = "example.invalid"
+    remote.path = local.path
+
+    BlobFile(url: try #require(remote.url), isTemporary: true).removeIfTemporary()
+    #expect(try Data(contentsOf: local) == bytes)
+}
+
+@Test("An unmarked annotated export copies the PDF behind a provider's symlink")
+func unmarkedExportCopiesLinkedOriginal() async throws {
+    let folder = temporaryPDF()
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let original = folder.appending(path: "original.pdf")
+    let link = folder.appending(path: "link.pdf")
+    let output = folder.appending(path: "export.pdf")
+    let bytes = try originalPDF(pages: 1)
+    try bytes.write(to: original)
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: original)
+    let (index, store) = document([("doc.pdf", bytes)])
+    let blobs = FlakyBlobs(blobs: store, failures: [:], originalFile: BlobFile(url: link, isTemporary: false))
+
+    try await AnnotatedPDFRenderer(blobs: blobs).renderPDF(documentID: "doc", index: index, to: output)
+    #expect(try output.resourceValues(forKeys: [.fileResourceTypeKey]).fileResourceType == .regular)
+    #expect(try Data(contentsOf: output) == bytes)
+    #expect(try Data(contentsOf: original) == bytes)
 }

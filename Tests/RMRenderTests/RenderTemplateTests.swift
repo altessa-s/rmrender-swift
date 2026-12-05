@@ -5,6 +5,7 @@
 import CoreGraphics
 import Foundation
 import RMLines
+import Synchronization
 @testable import RMRender
 import Testing
 
@@ -464,4 +465,59 @@ func refusesAnUnruledTemplate() {
     #expect(FixtureTemplates.store.ruling(named: "Fixture Header Lines", pageSize: page) == nil)
     #expect(FixtureTemplates.store.ruling(named: "Fixture Columns", pageSize: page) == nil)
     #expect(FixtureTemplates.store.ruling(named: "no such template", pageSize: page) == nil)
+}
+
+@Test("A ruling is cached at the raster dimensions used to measure it")
+func fractionalRulingCacheUsesMeasuredSize() throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let lines = """
+    {"name":"Rows","categories":["Lines"],"items":[{"type":"group",
+     "boundingBox":{"x":0,"y":5,"width":"templateWidth","height":10},
+     "repeat":{"rows":"templateWidth == 101 ? 10 : 1"},
+     "children":[{"type":"path","data":["M",0,0,"L","parentWidth",0]}]}]}
+    """
+    try Data(lines.utf8).write(to: directory.appending(path: "Rows.template"))
+    let store = TemplateStore(source: TemplateDirectory(url: directory))
+    let narrow = CGSize(width: 100.25, height: 100)
+    let wide = CGSize(width: 100.75, height: 100)
+    #expect(store.ruledTemplates(pageSize: narrow).isEmpty)
+    #expect(store.ruling(named: "Rows", pageSize: wide) != nil)
+    #expect(store.ruledTemplates(pageSize: wide).map(\.name) == ["Rows"])
+}
+
+@Test("Ruling queries decline dimensions outside the page bitmap limits")
+func rulingRequiresDrawableCanvas() {
+    let store = FixtureTemplates.store
+    for size in [CGSize(width: CGFloat.infinity, height: 200), CGSize(width: 0.25, height: 200),
+                 CGSize(width: 20_000, height: 20_000)] {
+        #expect(store.ruling(named: "Fixture Lines", pageSize: size) == nil)
+        #expect(store.ruledTemplates(pageSize: size).isEmpty)
+    }
+}
+
+@Test("A template source may consult its store while enumerating names")
+func rulingEnumerationCanReenterStore() {
+    final class Source: TemplateSource {
+        let query = Mutex<(@Sendable () -> Void)?>(nil)
+
+        func templateNames() -> [String] {
+            let nested = query.withLock { query in
+                defer { query = nil }
+                return query
+            }
+            nested?()
+            return []
+        }
+
+        func templateData(named name: String) -> Data? { nil }
+    }
+
+    let source = Source()
+    let store = TemplateStore(source: source)
+    source.query.withLock { query in
+        query = { #expect(store.ruledTemplates(pageSize: CGSize(width: 10, height: 10)).isEmpty) }
+    }
+    #expect(store.ruledTemplates(pageSize: CGSize(width: 20, height: 20)).isEmpty)
 }

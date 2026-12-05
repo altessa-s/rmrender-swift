@@ -560,3 +560,42 @@ func spoolWithoutAFileFallsBack() async throws {
         .renderPDF(documentID: "doc", index: index(files))
     #expect(InkTesting.normalized(pdf) == InkTesting.normalized(spooled))
 }
+
+@Test("A spool that cannot unlink its file leaves it empty and releases it when deletion is permitted")
+func spoolRefusesNamedStorage() throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer {
+        _ = chflags(directory.path, 0)
+        try? FileManager.default.removeItem(at: directory)
+    }
+    // An append-only directory accepts the new file and refuses its immediate unlink.
+    try #require(chflags(directory.path, UInt32(UF_APPEND)) == 0)
+    do {
+        let spool = PageSpool(.init(memoryBudget: 0, directory: directory))
+        spool.put(Data([42]), at: 0)
+        #expect(spool.data(at: 0) == nil)
+        #expect(spool.footprint.file == 0)
+        let entries = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        #expect(entries.count == 1)
+        #expect(try Data(contentsOf: #require(entries.first)).isEmpty)
+        try #require(chflags(directory.path, 0) == 0)
+        withExtendedLifetime(spool) {}
+    }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+}
+
+@Test("Spool cleanup reports the unlink error even if logging changes errno")
+func spoolCleanupReportsUnlinkError() throws {
+    let file = temporaryPDF()
+    try Data().write(to: file)
+    defer { try? FileManager.default.removeItem(at: file) }
+
+    var diagnostic: String?
+    PageSpool.removeEmptyFile(at: file.appending(path: "child").path) { message in
+        // A logger may do other work before evaluating its message.
+        errno = 0
+        diagnostic = message()
+    }
+    #expect(diagnostic == "render: could not remove the empty page spool (errno \(ENOTDIR))")
+}

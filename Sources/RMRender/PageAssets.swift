@@ -22,10 +22,10 @@ import Foundation
 /// held together while the pages are drawn, so it is their total that has to
 /// fit. See `PageRenderer.maximumAssetBytes`.
 ///
-/// Nothing here throws. An attachment that is missing, refused or
-/// undecodable costs its own image and nothing else — the page is still
-/// drawn, with a hole where the picture stood — and `holes` counts what was
-/// lost, so that a caller can say so.
+/// Cancellation during a fetch propagates to the caller. An ordinary fetch
+/// failure, a budget refusal or a decode failure leaves a hole where the
+/// image would have been drawn. `holes` counts the missing images and pages
+/// affected.
 enum PageAssets {
     /// The attachments the drawing can use, decoded. One whose bytes do not
     /// decode as an image — torn, neither PNG nor JPEG, or past
@@ -86,7 +86,7 @@ enum PageAssets {
         index: DocumentFiles,
         channel: String,
         fetch: (DocumentFile) async throws -> Data
-    ) async -> [String: Data] {
+    ) async rethrows -> [String: Data] {
         guard !wanted.isEmpty else { return [:] }
 
         var assets: [String: Data] = [:]
@@ -124,7 +124,7 @@ enum PageAssets {
                 }
                 held += data.count
                 assets[name] = data
-            } catch {
+            } catch let error where !RenderWork.isCancellation(error) {
                 // The same hole the guard above refuses to make, arrived at the
                 // other way, and said out loud for the same reason.
                 RMRenderLog.pageError(

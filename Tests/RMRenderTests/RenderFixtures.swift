@@ -113,7 +113,7 @@ func serviceBlocks() -> [UInt8] {
         counters.append(uint32: UInt32(value))
     }
 
-    return block(type: 0x09, version: 3, payload: authors.bytes)
+    return block(type: 0x09, version: 1, payload: authors.bytes)
         + block(type: 0x00, version: 1, payload: migration.bytes)
         + block(type: 0x0A, version: 1, payload: counters.bytes)
 }
@@ -177,7 +177,7 @@ func makeHighlightPage(
     file.append(contentsOf: serviceBlocks())
     file.append(uint32: UInt32(payload.bytes.count))
     file.append(0)                                        // reserved zero
-    file.append(2)                                        // min_version
+    file.append(1)                                        // min_version
     file.append(2)                                        // current_version
     file.append(0x03)                                     // SceneGlyphItem
     file.append(contentsOf: payload.bytes)
@@ -216,7 +216,7 @@ func highlightBlock(rectangles: [HighlightRect], color: UInt32, argb: UInt32? = 
     var block = FixtureWriter()
     block.append(uint32: UInt32(payload.bytes.count))
     block.append(0)                                       // reserved zero
-    block.append(2)                                       // min_version
+    block.append(1)                                       // min_version
     block.append(2)                                       // current_version
     block.append(0x03)                                    // SceneGlyphItem
     block.append(contentsOf: payload.bytes)
@@ -381,7 +381,7 @@ func makePage(
     if service { file.append(contentsOf: serviceBlocks()) }
     file.append(uint32: UInt32(payload.bytes.count))
     file.append(0)                                        // unknown field
-    file.append(pointVersion)                             // min_version
+    file.append(min(pointVersion, 2))                     // readable envelope, including the unknown-layout test
     file.append(pointVersion)                             // current_version
     file.append(blockType)
     file.append(contentsOf: payload.bytes)

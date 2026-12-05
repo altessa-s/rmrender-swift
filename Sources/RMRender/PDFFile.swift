@@ -4,6 +4,7 @@
 
 import CoreGraphics
 import Foundation
+import Synchronization
 
 /// A value of the PDF object language.
 ///
@@ -98,9 +99,8 @@ public enum PDFReadError: Error, Sendable, Equatable {
 /// unpacked, and what is left of the file's decoding budget.
 ///
 /// A reference type behind a lock, because `PDFFile` is a value that is
-/// copied and read from more than one task. Decoding happens outside the
-/// lock; two tasks that unpack the same stream at once both pay for it, and
-/// the second result is the one kept.
+/// copied and read from more than one task. Each object stream has its own
+/// lock so readers share its first decode while unrelated streams can load independently.
 final class PDFDecodeState: @unchecked Sendable {
     /// The most one file may decode to, over all its streams together. A
     /// stream of a few kilobytes inflates to the 64 MB a single stream is
@@ -110,7 +110,11 @@ final class PDFDecodeState: @unchecked Sendable {
 
     private let lock = NSLock()
     private var remaining: Int
-    private var streams: [Int: Result<PDFObjectStream, any Error>] = [:]
+    private final class CachedStream {
+        let result = Mutex<Result<PDFObjectStream, any Error>?>(nil)
+    }
+
+    private var streams: [Int: CachedStream] = [:]
     private var count = 0
 
     init(budget: Int = PDFDecodeState.budget) {
@@ -152,10 +156,18 @@ final class PDFDecodeState: @unchecked Sendable {
     /// it is asked for. A failure is kept as well: a broken stream is not
     /// worth decoding again for every object it claims to hold.
     func objectStream(_ number: Int, load: () throws -> PDFObjectStream) throws -> PDFObjectStream {
-        if let known = lock.withLock({ streams[number] }) { return try known.get() }
-        let result = Result { try load() }
-        lock.withLock { streams[number] = result }
-        return try result.get()
+        let stream = lock.withLock {
+            if let cached = streams[number] { return cached }
+            let cached = CachedStream()
+            streams[number] = cached
+            return cached
+        }
+        return try stream.result.withLock { result in
+            if let result { return try result.get() }
+            let loaded = Result { try load() }
+            result = loaded
+            return try loaded.get()
+        }
     }
 }
 
@@ -751,12 +763,11 @@ public struct PDFFile: Sendable {
             }
             return number
         }
-        return CGRect(
-            x: min(numbers[0], numbers[2]),
-            y: min(numbers[1], numbers[3]),
-            width: abs(numbers[2] - numbers[0]),
-            height: abs(numbers[3] - numbers[1])
-        )
+        let width = abs(numbers[2] - numbers[0]), height = abs(numbers[3] - numbers[1])
+        guard width.isFinite, height.isFinite else {
+            throw PDFReadError.malformed("a rectangle whose span is not finite")
+        }
+        return CGRect(x: min(numbers[0], numbers[2]), y: min(numbers[1], numbers[3]), width: width, height: height)
     }
 }
 
@@ -778,15 +789,13 @@ struct PDFScanner: Sendable {
     private static let whitespace: Set<UInt8> = [0x00, 0x09, 0x0A, 0x0C, 0x0D, 0x20]
     private static let delimiters: Set<UInt8> = Set(Array("()<>[]{}/%".utf8))
 
-    /// How deeply arrays and dictionaries may nest before the reader refuses.
-    ///
-    /// The reader recurses, and a file that is nothing but opening brackets
-    /// runs the stack out at around eight hundred of them, on the
-    /// half-megabyte stack the cooperative pool gives the thread rendering
-    /// runs on. That is a trap rather than an error, and no caller can catch
-    /// it. Acrobat's own limit is 28, so this one is loose enough that no
-    /// document a reader wrote will meet it.
     private static let nestingLimit = 64
+
+    /// Each open container is waiting for one child. Keep it off the thread's stack.
+    private enum OpenContainer {
+        case array([PDFObject])
+        case dictionary([String: PDFObject], key: String)
+    }
 
     /// The byte under the cursor.
     ///
@@ -848,43 +857,98 @@ struct PDFScanner: Sendable {
 
     /// The next object, or `nil` when what comes next is not one.
     public mutating func nextObject() throws -> PDFObject? {
-        try nextObject(depth: 0)
+        var parents: [OpenContainer] = []
+
+        readObject: while true {
+            skipWhitespace()
+            var value: PDFObject?
+            if current == UInt8(ascii: "[") {
+                guard parents.count < Self.nestingLimit else {
+                    throw PDFReadError.malformed("arrays nested deeper than the reader will go")
+                }
+                index += 1
+                guard readArrayEnd() else {
+                    parents.append(.array([]))
+                    continue
+                }
+                value = .array([])
+            } else if hasPair(UInt8(ascii: "<")) {
+                guard parents.count < Self.nestingLimit else {
+                    throw PDFReadError.malformed("dictionaries nested deeper than the reader will go")
+                }
+                index += 2
+                if let key = try readDictionaryKey() {
+                    parents.append(.dictionary([:], key: key))
+                    continue
+                }
+                value = try finishDictionary([:])
+            } else {
+                value = try readScalar()
+            }
+
+            while let parent = parents.popLast() {
+                switch consume parent {
+                case .array(var items):
+                    guard let item = value else {
+                        throw PDFReadError.malformed("an array without its closing bracket")
+                    }
+                    items.append(item)
+
+                    guard readArrayEnd() else {
+                        parents.append(.array(items))
+                        continue readObject
+                    }
+                    value = .array(items)
+                case .dictionary(var entries, let key):
+                    guard let item = value else {
+                        throw PDFReadError.malformed("the key /\(key) without a value")
+                    }
+                    guard entries.updateValue(item, forKey: key) == nil else {
+                        throw PDFReadError.malformed("duplicate dictionary key /\(key)")
+                    }
+
+                    if let nextKey = try readDictionaryKey() {
+                        parents.append(.dictionary(entries, key: nextKey))
+                        continue readObject
+                    }
+                    value = try finishDictionary(entries)
+                }
+            }
+            return value
+        }
     }
 
-    /// - Parameter depth: how many arrays and dictionaries this object is
-    ///   already inside. Carried rather than counted from the stack because
-    ///   the stack is the thing being protected.
-    private mutating func nextObject(depth: Int) throws -> PDFObject? {
-        skipWhitespace()
-        guard let byte = current else { return nil }
+    private func hasPair(_ byte: UInt8) -> Bool {
+        current == byte && index + 1 < bytes.endIndex && bytes[index + 1] == byte
+    }
 
+    private mutating func readArrayEnd() -> Bool {
+        skipWhitespace()
+        guard current == UInt8(ascii: "]") else { return false }
+        index += 1
+        return true
+    }
+
+    /// Returns nil after consuming the dictionary's closing delimiter.
+    private mutating func readDictionaryKey() throws -> String? {
+        skipWhitespace()
+        if hasPair(UInt8(ascii: ">")) {
+            index += 2
+            return nil
+        }
+        guard current == UInt8(ascii: "/") else {
+            throw PDFReadError.malformed("a dictionary key that is not a name")
+        }
+        return readName()
+    }
+
+    private mutating func readScalar() throws -> PDFObject? {
+        guard let byte = current else { return nil }
         switch byte {
-        case UInt8(ascii: "/"):
-            return .name(readName())
-        case UInt8(ascii: "("):
-            return .string(readLiteralString())
-        case UInt8(ascii: "["):
-            guard depth < PDFScanner.nestingLimit else {
-                throw PDFReadError.malformed("arrays nested deeper than the reader will go")
-            }
-            index += 1
-            var items: [PDFObject] = []
-            while true {
-                skipWhitespace()
-                if current == UInt8(ascii: "]") { index += 1; break }
-                guard let item = try nextObject(depth: depth + 1) else {
-                    throw PDFReadError.malformed("an array without its closing bracket")
-                }
-                items.append(item)
-            }
-            return .array(items)
-        case UInt8(ascii: "<"):
-            if index + 1 < bytes.endIndex, bytes[index + 1] == UInt8(ascii: "<") {
-                return try readDictionaryOrStream(depth: depth)
-            }
-            return .string(readHexString())
-        default:
-            break
+        case UInt8(ascii: "/"): return .name(readName())
+        case UInt8(ascii: "("): return .string(readLiteralString())
+        case UInt8(ascii: "<"): return .string(readHexString())
+        default: break
         }
 
         let start = index
@@ -1002,32 +1066,7 @@ struct PDFScanner: Sendable {
         return bytes[start..<min(index, bytes.endIndex)]
     }
 
-    private mutating func readDictionaryOrStream(depth: Int) throws -> PDFObject {
-        guard depth < PDFScanner.nestingLimit else {
-            throw PDFReadError.malformed("dictionaries nested deeper than the reader will go")
-        }
-        index += 2
-        var entries: [String: PDFObject] = [:]
-        while true {
-            skipWhitespace()
-            if current == UInt8(ascii: ">"), index + 1 < bytes.endIndex,
-               bytes[index + 1] == UInt8(ascii: ">") {
-                index += 2
-                break
-            }
-            guard current == UInt8(ascii: "/") else {
-                throw PDFReadError.malformed("a dictionary key that is not a name")
-            }
-            let key = readName()
-            guard let value = try nextObject(depth: depth + 1) else {
-                throw PDFReadError.malformed("the key /\(key) without a value")
-            }
-            guard entries[key] == nil else {
-                throw PDFReadError.malformed("duplicate dictionary key /\(key)")
-            }
-            entries[key] = value
-        }
-
+    private mutating func finishDictionary(_ entries: [String: PDFObject]) throws -> PDFObject {
         let saved = index
         guard readKeyword("stream") else {
             index = saved

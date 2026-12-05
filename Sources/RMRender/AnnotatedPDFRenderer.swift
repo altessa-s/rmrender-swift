@@ -221,13 +221,10 @@ public struct AnnotatedPDFRenderer: Sendable {
         let downloaded = try await self.original(originalEntry, owner: documentID) { completed, total in
             onProgress(completed, max(total, originalBytes))
         }
-        // A file taken out of the cache belongs to the cache; only our own
-        // download is ours to delete. Removing it while CoreGraphics has it
-        // mapped would be safe — the bytes live until the last descriptor
-        // closes — but it happens at the end of the render anyway.
-        defer { if downloaded.temporary { try? FileManager.default.removeItem(at: downloaded.file) } }
+        var releasedDownload = false
+        defer { if !releasedDownload { downloaded.removeIfTemporary() } }
 
-        guard let provider = CGDataProvider(url: downloaded.file as CFURL),
+        guard let provider = CGDataProvider(url: downloaded.url as CFURL),
               let original = CGPDFDocument(provider)
         else {
             throw RenderError.malformedPage("the document's PDF does not open")
@@ -278,7 +275,7 @@ public struct AnnotatedPDFRenderer: Sendable {
 
         let marked = pages.compactMap(\.marks)
         let images = PageAssets.decoded(
-            await assets(Set(marked.flatMap(\.imageFiles)), index: index, owner: documentID),
+            try await assets(Set(marked.lazy.flatMap(\.imageFiles)), index: index, owner: documentID),
             channel: "annotated"
         )
         let holes = PageAssets.holes(in: marked.map(\.imageFiles), available: Set(images.keys))
@@ -291,7 +288,7 @@ public struct AnnotatedPDFRenderer: Sendable {
         // The `CGContext` and the pages of the original are made inside it:
         // neither is `Sendable`, and neither needs to cross — the original is
         // a file, and a file opens wherever the drawing happens to be.
-        let source = downloaded.file
+        let source = downloaded.url
         // The pages whose marks arrived for the measuring and not for the
         // drawing — a cache emptied in between, a connection dropped.
         let missed = PageLedger()
@@ -305,52 +302,49 @@ public struct AnnotatedPDFRenderer: Sendable {
         // for the measuring, and — found as the drawing comes to them —
         // those whose marks did not arrive for the drawing.
         let placeholders = unfetchedPages == .placeholder ? unfetched : []
-        do {
-            try await RenderWork.detachedWaiting {
-                // The cheap way first: append the marks to the original
-                // instead of redrawing it. It keeps the document's links and
-                // outline, which redrawing loses — and it refuses more often
-                // than not, because it only knows how to put marks onto pages
-                // that are already there.
-                if allowOverlay, try await overlay(
-                    order: order, pages: pages, original: source, certified: certified, images: images,
-                    placeholders: placeholders, missedArePlaceholders: unfetchedPages == .placeholder,
-                    to: output, marks: marks
-                ) {
-                    onProgress(total, total)
-                    return
-                }
-                if certified {
-                    guard !refuseCertified else {
-                        throw RenderError.unsupportedFormat(
-                            "a certified PDF (/Perms) whose certification a fresh export would drop"
-                        )
-                    }
-                    RMRenderLog.pageError(
-                        "annotated: \(documentID) is a certified PDF — drawn afresh, without its certification"
-                    )
-                    onCertificationDropped()
-                }
-                // An overlay that declined part of the way through may have
-                // missed pages the redraw now reads afresh: what counts is
-                // what the document that goes out lacks.
-                missed.clear()
-                try await Self.redraw(
-                    pages, original: source, images: images, author: author,
-                    placeholders: placeholders, missedArePlaceholders: unfetchedPages == .placeholder,
-                    to: output, marks: marks
-                ) { done in
-                    onProgress(originalBytes + Int64(done), total)
-                }
+        let staged = try StagedPDF(for: output)
+        let overlaid = try await RenderWork.detachedWaiting {
+            // The cheap way first: append the marks to the original
+            // instead of redrawing it. It keeps the document's links and
+            // outline, which redrawing loses — and it refuses more often
+            // than not, because it only knows how to put marks onto pages
+            // that are already there.
+            if allowOverlay, try await overlay(
+                order: order, pages: pages, original: source, certified: certified, images: images,
+                placeholders: placeholders, missedArePlaceholders: unfetchedPages == .placeholder,
+                to: staged.url, marks: marks
+            ) {
+                return true
             }
-        } catch {
-            // A cancelled or failed redraw leaves a truncated PDF behind, and
-            // a truncated PDF at the path the caller asked for is worse than
-            // nothing: it opens, and it is wrong. The same rule
-            // `PageRenderer.pdf(pages:…to:)` keeps, for the same reason.
-            try? FileManager.default.removeItem(at: output)
-            throw error
+            if certified {
+                guard !refuseCertified else {
+                    throw RenderError.unsupportedFormat(
+                        "a certified PDF (/Perms) whose certification a fresh export would drop"
+                    )
+                }
+                RMRenderLog.pageError(
+                    "annotated: \(documentID) is a certified PDF — drawn afresh, without its certification"
+                )
+                onCertificationDropped()
+            }
+            // An overlay that declined part of the way through may have
+            // missed pages the redraw now reads afresh: what counts is
+            // what the document that goes out lacks.
+            missed.clear()
+            try await Self.redraw(
+                pages, original: source, images: images, author: author,
+                placeholders: placeholders, missedArePlaceholders: unfetchedPages == .placeholder,
+                to: staged.url, marks: marks
+            ) { done in
+                onProgress(originalBytes + Int64(done), total)
+            }
+            return false
         }
+        // The provider may have downloaded directly to the requested output path.
+        downloaded.removeIfTemporary()
+        releasedDownload = true
+        try staged.install(at: output)
+        if overlaid { onProgress(total, total) }
         let lost = unfetched.union(missed.positions)
         if !lost.isEmpty {
             RMRenderLog.pageError(
@@ -523,8 +517,8 @@ public struct AnnotatedPDFRenderer: Sendable {
         _ wanted: Set<String>,
         index: DocumentFiles,
         owner: String
-    ) async -> [String: Data] {
-        await PageAssets.gather(wanted, index: index, channel: "annotated") { entry in
+    ) async throws -> [String: Data] {
+        try await PageAssets.gather(wanted, index: index, channel: "annotated") { entry in
             try await blob(entry, owner: owner)
         }
     }
@@ -622,15 +616,14 @@ public struct AnnotatedPDFRenderer: Sendable {
         _ entry: DocumentFile,
         owner: String,
         onProgress: @escaping @Sendable (Int64, Int64) -> Void
-    ) async throws -> (file: URL, temporary: Bool) {
-        let file = try await blobs.file(
+    ) async throws -> BlobFile {
+        try await blobs.file(
             hash: entry.hash,
             name: entry.name,
             owner: owner,
             size: Int64(entry.size),
             onProgress: onProgress
         )
-        return (file.url, file.isTemporary)
     }
 
     /// A small file of the document: a page, `.content`. Through the cache,
@@ -800,8 +793,7 @@ public struct AnnotatedPDFRenderer: Sendable {
         // best thing to do with it is nothing. Redrawing it would re-encode
         // a hundred megabytes of scan to arrive at the same document.
         if marked.isEmpty {
-            try? FileManager.default.removeItem(at: output)
-            try FileManager.default.copyItem(at: original, to: output)
+            try FileManager.default.copyItem(at: original.resolvingSymlinksInPath(), to: output)
             RMRenderLog.pageDebug("annotated: no marks on any page — the original goes out as it is")
             return true
         }
@@ -1176,8 +1168,8 @@ public struct AnnotatedPDFRenderer: Sendable {
             throw RenderError.malformedPage("an annotated document without its PDF")
         }
         let downloaded = try await original(originalEntry, owner: documentID) { _, _ in }
-        defer { if downloaded.temporary { try? FileManager.default.removeItem(at: downloaded.file) } }
-        guard let provider = CGDataProvider(url: downloaded.file as CFURL),
+        defer { downloaded.removeIfTemporary() }
+        guard let provider = CGDataProvider(url: downloaded.url as CFURL),
               let original = CGPDFDocument(provider)
         else {
             throw RenderError.malformedPage("the document's PDF does not open")
@@ -1393,8 +1385,7 @@ public struct AnnotatedPDFRenderer: Sendable {
         // a range built on one is a trap, and the answer costs nothing to pin.
         let originalPages = max(original.numberOfPages, 0)
         let pages: [PageOrder.Page]
-        if let entry = index.file(withExtension: "content"),
-           let data = try? await blob(entry, owner: owner),
+        if let data = try await blobs.content(in: index, owner: owner),
            let layout = try? PageOrder.layout(from: data),
            !layout.pages.isEmpty {
             pages = PageOrder.checked(layout.pages, originalPages: originalPages)

@@ -31,7 +31,7 @@ enum MarkContentStream {
     /// deal more than a path.
     static func build(_ page: RMPage, mediaBox: CGRect) -> Result? {
         guard page.text == nil else { return nil }
-        // Tool 6 is an operation, not a mark. `PageRenderer.draw` subtracts its
+        // Path erasers are operations on earlier ink. `PageRenderer.draw` subtracts its
         // band from every stroke laid down before it, and operators appended to
         // a page cannot cut what the page already carries. Drawn without that
         // subtraction the page comes out with the ink the user rubbed out —
@@ -40,7 +40,7 @@ enum MarkContentStream {
         // Tool 8 is deliberately not a reason to refuse: it takes no ink off,
         // and both paths merely skip it, so refusing would cost the document
         // its links to save nothing.
-        guard !page.strokes.contains(where: { $0.tool == .eraser }) else { return nil }
+        guard !page.strokes.contains(where: { $0.tool?.cutsEarlierInk == true }) else { return nil }
         let scale = Calibration.pointsPerUnit
 
         func x(_ value: Double) -> String {

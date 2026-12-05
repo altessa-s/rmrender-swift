@@ -638,7 +638,7 @@ public struct PDFOverlayWriter: Sendable {
                 // elsewhere. Read into `Data` and written back, the original
                 // would be in the process twice over — once mapped, once
                 // dirty — on exactly the book this is all for.
-                try FileManager.default.copyItem(at: original, to: temporary)
+                try FileManager.default.copyItem(at: original.resolvingSymlinksInPath(), to: temporary)
                 handle = try FileHandle(forWritingTo: temporary)
             } catch {
                 try? FileManager.default.removeItem(at: temporary)
