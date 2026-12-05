@@ -752,8 +752,9 @@ func joinsHaveNoSpikes() {
 
 @Test("Every tool that draws lays an outline around its points")
 func everyToolHasAnOutline() {
-    let points = (0...20).map { step in
-        StrokePoint(x: Float(step) * 10, y: Float(step % 3) * 4, width: 24 + Float(step), pressure: Float(step) * 12)
+    let points: [StrokePoint] = (0...20).map { (step: Int) -> StrokePoint in
+        let position = Float(step)
+        return StrokePoint(x: position * 10, y: Float(step % 3) * 4, width: 24 + position, pressure: position * 12)
     }
     for tool in PenTool.allCases where !tool.isEraser {
         let stroke = Stroke(tool: tool, color: .black, thicknessScale: 1, points: points).drawn
@@ -761,7 +762,8 @@ func everyToolHasAnOutline() {
         if tool.grain == .bristle, stroke.points.allSatisfy({ $0.width == 0 }) { continue }
         #expect(!outline.isEmpty, "\(tool)")
         // Ends: round, except the flat chisel of the highlighters.
-        #expect(stroke.end == (tool.isHighlighter ? .butt : .round), "\(tool)")
+        let expectedEnd: StrokeEnd = tool.isHighlighter ? .butt : .round
+        #expect(stroke.end == expectedEnd, "\(tool)")
     }
 }
 

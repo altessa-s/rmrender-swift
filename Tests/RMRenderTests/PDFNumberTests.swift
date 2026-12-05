@@ -7,20 +7,31 @@ import Testing
 // replaced wrote, to the byte: an overlay written twice from one document has
 // to come out the same file. `PDFWriter.formatted` is that formatter, kept.
 
-/// The numbers worth naming: signs, ties, the edges of the whole-number path,
-/// the edges of a double.
-private let namedValues: [Double] = [
+// The numbers worth naming: signs, ties, the edges of the whole-number path,
+// the edges of a double. Split into short typed lists: one long literal mixing
+// arithmetic and literals takes older compilers too long to type-check.
+private let smallValues: [Double] = [
     0, -0.0, 0.5, -0.5, 1.5, 2.5, 0.00001, -0.00001, 0.00005, -0.00005, 0.00015, 0.00025,
-    // Exact ties at four places: 0.03125 is 312.5 ten-thousandths.
-    0.03125, 0.09375, -0.03125, 1.03125, 0.15625, 0.21875,
-    // Exact ties at ten places.
-    0.00000000005, 1.0 / 1024 / 1024 / 1024 / 1024 / 2,
-    1e15, -1e15, 1e15 + 0.5, 1e15 - 0.5, 4503599627370495.5, 4503599627370496, 9007199254740993,
-    1e16, 1e20, -1e20, 1.5e30, 1e300, -1e300, 0.1, 0.2, 0.3, 1.0 / 3, -2.0 / 3, 612.0001, 791.99995,
+]
+// Exact ties at four places: 0.03125 is 312.5 ten-thousandths.
+private let fourPlaceTies: [Double] = [0.03125, 0.09375, -0.03125, 1.03125, 0.15625, 0.21875]
+// Exact ties at ten places.
+private let tenPlaceTie: Double = 1.0 / 1024 / 1024 / 1024 / 1024 / 2
+private let largeValues: [Double] = [
+    1e15, -1e15, 4503599627370495.5, 4503599627370496, 9007199254740993,
+    1e16, 1e20, -1e20, 1.5e30, 1e300, -1e300,
+]
+private let halfAroundQuadrillion: [Double] = [1e15 + 0.5, 1e15 - 0.5]
+private let fractions: [Double] = [0.1, 0.2, 0.3, 612.0001, 791.99995]
+private let thirds: [Double] = [1.0 / 3, -2.0 / 3]
+private let extremes: [Double] = [
     Double.leastNonzeroMagnitude, -Double.leastNonzeroMagnitude, Double.leastNormalMagnitude,
     Double.greatestFiniteMagnitude, -Double.greatestFiniteMagnitude, Double.ulpOfOne,
     .nan, .infinity, -.infinity,
 ]
+private let namedValues: [Double] =
+    smallValues + fourPlaceTies + [0.00000000005, tenPlaceTie] + largeValues
+    + halfAroundQuadrillion + fractions + thirds + extremes
 
 private func reference(_ value: Double, places: Int) -> String {
     guard value.isFinite else { return "0" }
