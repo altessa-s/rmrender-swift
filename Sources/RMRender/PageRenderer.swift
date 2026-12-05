@@ -235,15 +235,9 @@ public enum PageRenderer {
         author: String? = nil,
         to url: URL
     ) throws {
-        do {
-            try pdf(pages: pages, pageSize: pageSize, paper: paper, assets: assets, author: author, into: PDFSink(url: url))
-        } catch {
-            // A cancelled or failed render leaves a truncated PDF behind, and
-            // a truncated PDF at the path the caller asked for is worse than
-            // nothing: it opens, and it is wrong.
-            try? FileManager.default.removeItem(at: url)
-            throw error
-        }
+        let staged = try StagedPDF(for: url)
+        try pdf(pages: pages, pageSize: pageSize, paper: paper, assets: assets, author: author, into: PDFSink(url: staged.url))
+        try staged.install(at: url)
     }
 
     private static func pdf(
@@ -1685,7 +1679,6 @@ public enum PageRenderer {
         context.textMatrix = .identity
 
         for paragraph in geometry.paragraphs {
-            let style = paragraph.format?.style
             drawListMarker(paragraph, left: geometry.left, in: context, pageSize: pageSize)
 
             // An empty paragraph is still a line: the three empty checkboxes

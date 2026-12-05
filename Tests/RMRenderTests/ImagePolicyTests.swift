@@ -64,3 +64,13 @@ func undecodableAttachmentsAreCounted() throws {
     let none = PageAssets.holes(in: files([other]), available: kept)
     #expect(none.pages == 0 && none.images == 0)
 }
+
+@Test("An attachment fetch can cancel the render")
+func attachmentCancellationPropagates() async throws {
+    let entry = DocumentFile(hash: "image", name: "doc/p/own.png", size: 1)
+    await #expect(throws: CancellationError.self) {
+        try await PageAssets.gather(["own.png"], index: DocumentFiles(files: [entry]), channel: "test") { _ in
+            throw CancellationError()
+        }
+    }
+}

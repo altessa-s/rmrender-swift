@@ -4,6 +4,7 @@
 
 import CoreGraphics
 import Foundation
+import Synchronization
 
 /// A value of the PDF object language.
 ///
@@ -98,9 +99,8 @@ public enum PDFReadError: Error, Sendable, Equatable {
 /// unpacked, and what is left of the file's decoding budget.
 ///
 /// A reference type behind a lock, because `PDFFile` is a value that is
-/// copied and read from more than one task. Decoding happens outside the
-/// lock; two tasks that unpack the same stream at once both pay for it, and
-/// the second result is the one kept.
+/// copied and read from more than one task. Each object stream has its own
+/// lock so readers share its first decode while unrelated streams can load independently.
 final class PDFDecodeState: @unchecked Sendable {
     /// The most one file may decode to, over all its streams together. A
     /// stream of a few kilobytes inflates to the 64 MB a single stream is
@@ -110,7 +110,11 @@ final class PDFDecodeState: @unchecked Sendable {
 
     private let lock = NSLock()
     private var remaining: Int
-    private var streams: [Int: Result<PDFObjectStream, any Error>] = [:]
+    private final class CachedStream {
+        let result = Mutex<Result<PDFObjectStream, any Error>?>(nil)
+    }
+
+    private var streams: [Int: CachedStream] = [:]
     private var count = 0
 
     init(budget: Int = PDFDecodeState.budget) {
@@ -152,10 +156,18 @@ final class PDFDecodeState: @unchecked Sendable {
     /// it is asked for. A failure is kept as well: a broken stream is not
     /// worth decoding again for every object it claims to hold.
     func objectStream(_ number: Int, load: () throws -> PDFObjectStream) throws -> PDFObjectStream {
-        if let known = lock.withLock({ streams[number] }) { return try known.get() }
-        let result = Result { try load() }
-        lock.withLock { streams[number] = result }
-        return try result.get()
+        let stream = lock.withLock {
+            if let cached = streams[number] { return cached }
+            let cached = CachedStream()
+            streams[number] = cached
+            return cached
+        }
+        return try stream.result.withLock { result in
+            if let result { return try result.get() }
+            let loaded = Result { try load() }
+            result = loaded
+            return try loaded.get()
+        }
     }
 }
 
@@ -751,12 +763,11 @@ public struct PDFFile: Sendable {
             }
             return number
         }
-        return CGRect(
-            x: min(numbers[0], numbers[2]),
-            y: min(numbers[1], numbers[3]),
-            width: abs(numbers[2] - numbers[0]),
-            height: abs(numbers[3] - numbers[1])
-        )
+        let width = abs(numbers[2] - numbers[0]), height = abs(numbers[3] - numbers[1])
+        guard width.isFinite, height.isFinite else {
+            throw PDFReadError.malformed("a rectangle whose span is not finite")
+        }
+        return CGRect(x: min(numbers[0], numbers[2]), y: min(numbers[1], numbers[3]), width: width, height: height)
     }
 }
 

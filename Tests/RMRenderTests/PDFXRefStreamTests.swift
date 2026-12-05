@@ -456,3 +456,22 @@ func invalidStreamParameters() throws {
         try PDFStreamCodec.decode(["Filter": .name("FlateDecode")], bytes.dropLast())
     }
 }
+
+@Test("Concurrent readers share one decode and its budget charge")
+func concurrentObjectStreamUsesOneDecode() {
+    let state = PDFDecodeState(budget: 1)
+    DispatchQueue.concurrentPerform(iterations: 8) { _ in
+        do {
+            let stream = try state.objectStream(1) {
+                // Keep the first read in flight while the other readers request the same stream.
+                Thread.sleep(forTimeInterval: 0.05)
+                let data = try state.decode([:], Data([42]))
+                return PDFObjectStream(data: data, first: 0, entries: [])
+            }
+            #expect(stream.data == Data([42]))
+        } catch {
+            Issue.record("A shared read failed: \(error)")
+        }
+    }
+    #expect(state.decodes == 1)
+}

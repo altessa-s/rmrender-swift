@@ -234,3 +234,12 @@ func readerRefusesAPageTreeNestedTooDeep() throws {
 func readerReadsAModestlyNestedPageTree() throws {
     #expect(try PDFFile(bytes: handwrittenPDF()).pages().count == 1)
 }
+
+@Test("The span between finite PDF rectangle corners must also be finite")
+func rectangleRequiresFiniteSpan() throws {
+    let file = try PDFFile(bytes: handwrittenPDF())
+    let bound = Double.greatestFiniteMagnitude
+    #expect(throws: PDFReadError.self) {
+        try file.rectangle(.array([.real(-bound), .integer(0), .real(bound), .integer(10)]))
+    }
+}

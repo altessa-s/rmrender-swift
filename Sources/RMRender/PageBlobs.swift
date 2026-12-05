@@ -2,6 +2,7 @@
 // Use of this source code is governed by an MIT-style license that can be
 // found in the LICENSE file.
 
+import Darwin
 import Foundation
 
 /// Where a renderer gets the bytes of a document's files.
@@ -38,6 +39,18 @@ public protocol PageBlobs: Sendable {
     ) async throws -> BlobFile
 }
 
+extension PageBlobs {
+    /// Missing metadata permits index order. A fetch cancelled by the caller still ends a render.
+    func content(in index: DocumentFiles, owner: String?) async throws -> Data? {
+        guard let entry = index.file(withExtension: "content") else { return nil }
+        do {
+            return try await data(hash: entry.hash, name: entry.name, owner: owner)
+        } catch let error where !RenderWork.isCancellation(error) {
+            return nil
+        }
+    }
+}
+
 /// A file handed to a renderer, and who has to clean it up.
 public struct BlobFile: Sendable {
     public let url: URL
@@ -48,5 +61,22 @@ public struct BlobFile: Sendable {
     public init(url: URL, isTemporary: Bool) {
         self.url = url
         self.isTemporary = isTemporary
+    }
+
+    func removeIfTemporary() {
+        guard isTemporary, url.isFileURL else { return }
+
+        // Unlink only the provider's file or link. A directory may contain unrelated files.
+        url.withUnsafeFileSystemRepresentation { path in
+            guard let path else {
+                RMRenderLog.pageError("annotated: the temporary original has no filesystem path")
+                return
+            }
+            guard unlink(path) != 0 else { return }
+            let failure = errno
+            if failure != ENOENT {
+                RMRenderLog.pageError("annotated: could not remove the temporary original (errno \(failure))")
+            }
+        }
     }
 }

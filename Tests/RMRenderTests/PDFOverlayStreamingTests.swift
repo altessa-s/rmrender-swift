@@ -793,3 +793,19 @@ func overlayIsTheSameInEveryProcess() async throws {
     #expect(try PDFFile(bytes: expected).pages().count == 16)
     #expect(PDFDocument(data: expected)?.pageCount == 16)
 }
+
+@Test("An overlay made from a symlink leaves the original intact and produces an independent PDF")
+func overlayCopiesLinkedOriginal() throws {
+    let original = try blankDocument(pages: 1)
+    let directory = original.deletingLastPathComponent()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let link = directory.appending(path: "linked.pdf")
+    let output = directory.appending(path: "output.pdf")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: original)
+    let before = try Data(contentsOf: original)
+
+    try PDFOverlayWriter().write(original: link, overlays: [line(0)], to: output)
+    #expect(try Data(contentsOf: original) == before)
+    #expect(try output.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false)
+    #expect(try darkPixels(output, page: 1) > darkPixels(original, page: 1))
+}
