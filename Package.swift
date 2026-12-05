@@ -23,8 +23,8 @@ let package = Package(
         .library(name: "RMRender", targets: ["RMRender"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/altessa-s/rmlines-swift.git", from: "1.0.1"),
-        .package(url: "https://github.com/altessa-s/rmmarks-swift.git", from: "1.0.0"),
+        .package(url: "https://github.com/altessa-s/rmlines-swift.git", from: "1.0.3"),
+        .package(url: "https://github.com/altessa-s/rmmarks-swift.git", from: "1.0.1"),
     ],
     targets: [
         .target(
