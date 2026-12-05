@@ -488,7 +488,8 @@ func spoolKeepsTheBytes() throws {
     DispatchQueue.concurrentPerform(iterations: pages.count) { position in
         if spool.data(at: position) != pages[position] { mismatches.withLock { $0.append(position) } }
     }
-    #expect(mismatches.withLock { $0 }.isEmpty)
+    let found: [Int] = mismatches.withLock { $0 }
+    #expect(found.isEmpty)
     #expect(spool.data(at: pages.count) == nil)
     #expect(spoolFiles().subtracting(before).isEmpty)
 }
@@ -499,7 +500,8 @@ func spoolStaysWithinItsBudget() {
     // through a spool of the standard budget. Made from their number, so
     // the test holds none of them itself.
     func bytes(_ position: Int) -> Data {
-        var data = Data(repeating: UInt8(truncatingIfNeeded: position &* 31), count: 64 << 10)
+        let fill = UInt8(truncatingIfNeeded: position &* 31)
+        var data = Data(repeating: fill, count: 64 << 10)
         withUnsafeBytes(of: UInt64(position).littleEndian) { data.replaceSubrange(0..<8, with: $0) }
         return data
     }
@@ -508,7 +510,9 @@ func spoolStaysWithinItsBudget() {
     DispatchQueue.concurrentPerform(iterations: 2000) { spool.put(bytes($0), at: $0) }
     let footprint = spool.footprint
     #expect(footprint.memory <= budget)
-    #expect(Int64(footprint.memory) + footprint.file == 2000 * (64 << 10))
+    let stored: Int64 = Int64(footprint.memory) + footprint.file
+    let written: Int64 = 2000 * (64 << 10)
+    #expect(stored == written)
     let mismatches = Mutex<[Int]>([])
     DispatchQueue.concurrentPerform(iterations: 2000) { position in
         if spool.data(at: position) != bytes(position) { mismatches.withLock { $0.append(position) } }

@@ -273,5 +273,9 @@ func maskedEraserCutsEarlierInkInBitmapAndPDF() throws {
         let restored = try pixels(PageRenderer.image(page: page([mask, ink, witness]), pageSize: canvas))
         #expect(differing(restored, before[0].pixels) > 0)
     }
-    #expect(gray.highlightRGB == (199.0 / 255, 199.0 / 255, 198.0 / 255))
+    // Named and typed: the tuple comparison inside #expect is too slow for
+    // older compilers to type-check.
+    let expected: (red: Double, green: Double, blue: Double) = (199.0 / 255, 199.0 / 255, 198.0 / 255)
+    let rgb = gray.highlightRGB
+    #expect(rgb == expected)
 }
