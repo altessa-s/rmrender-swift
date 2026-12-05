@@ -139,6 +139,52 @@ func scannerRefusesDictionariesNestedTooDeep() throws {
     #expect(throws: PDFReadError.self) { try scanner.nextObject() }
 }
 
+@Test("An array can hold 63 nested dictionaries")
+func scannerReadsMixedNestingAtLimit() throws {
+    let nested = "[" + String(repeating: "<< /A ", count: 63) + "7 0 R" + String(repeating: ">>", count: 63) + "]"
+    var scanner = PDFScanner(bytes: Data(nested.utf8), index: 0)
+    let items = try #require(try scanner.nextObject()?.arrayValue)
+    #expect(items.count == 1)
+
+    var value = try #require(items.first)
+    for _ in 0..<63 {
+        value = try #require(value.dictionaryValue?["A"])
+    }
+    #expect(value == .reference(number: 7, generation: 0))
+    #expect(scanner.index == nested.utf8.count)
+}
+
+@Test("A 65th container is refused even when its parents alternate", arguments: ["[]", "<<>>"])
+func scannerRefusesMixedNestingPastLimit(inner: String) throws {
+    let nested = String(repeating: "[<< /A ", count: 32) + inner + String(repeating: ">>]", count: 32)
+    var scanner = PDFScanner(bytes: Data(nested.utf8), index: 0)
+    let kind = inner == "[]" ? "arrays" : "dictionaries"
+
+    #expect(throws: PDFReadError.malformed("\(kind) nested deeper than the reader will go")) {
+        try scanner.nextObject()
+    }
+}
+
+@Test("A nested stream ends at its declared length and leaves the next array item readable")
+func scannerReadsStreamInNestedContainers() throws {
+    let nested = "<< /A [<< /Length 4 >>\nstream\n ]>>\nendstream 9] >> true"
+    var scanner = PDFScanner(bytes: Data(nested.utf8), index: 0)
+    let stream = PDFObject.stream(dictionary: ["Length": .integer(4)], data: Data(" ]>>".utf8))
+
+    #expect(try scanner.nextObject() == .dictionary(["A": .array([stream, .integer(9)])]))
+    #expect(try scanner.nextObject() == .boolean(true))
+}
+
+@Test("A nested dictionary reads the value before checking for a duplicate key", arguments: [
+    ("[<< /A null /A [] >>]", "duplicate dictionary key /A"),
+    ("[<< /A null /A endobj", "the key /A without a value"),
+    ("[<< /A null /A [endobj", "an array without its closing bracket"),
+])
+func scannerReportsNestedDictionaryErrors(input: String, message: String) throws {
+    var scanner = PDFScanner(bytes: Data(input.utf8), index: 0)
+    #expect(throws: PDFReadError.malformed(message)) { try scanner.nextObject() }
+}
+
 @Test("A long run of plain numbers costs no stack, however long the run")
 func scannerReadsARunOfNumbersWithoutRecursing() throws {
     // A font's `/Widths`. Every number looks at the one after it to see
