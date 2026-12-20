@@ -20,6 +20,7 @@ import Foundation
 ///
 /// Not `Sendable`: the drawing that keeps it goes a page at a time.
 final class InkMaskLedger {
+    /// The dimensions the first mask of each digest was drawn with.
     private var first: [SHA256.Digest: (width: Int, height: Int)] = [:]
 
     /// How many masks were drawn with dimensions other than their own: the
@@ -33,8 +34,10 @@ final class InkMaskLedger {
     func dimensions(of digest: SHA256.Digest, width: Int, height: Int) -> (width: Int, height: Int) {
         if let known = first[digest] {
             if known != (width, height) { resized += 1 }
+
             return known
         }
+
         first[digest] = (width, height)
         return (width, height)
     }
@@ -50,7 +53,9 @@ final class InkMaskLedger {
     func drawn(_ bits: StrokeGrainMask.Bits) -> StrokeGrainMask.Bits {
         let digest = SHA256.hash(data: bits.data)
         let size = dimensions(of: digest, width: bits.width, height: bits.height)
+
         guard size != (bits.width, bits.height) else { return bits }
+
         return StrokeGrainMask.Bits(
             width: size.width, height: size.height, bytesPerRow: (size.width + 7) / 8, data: bits.data
         )
@@ -63,11 +68,15 @@ final class InkMaskLedger {
 ///
 /// Not `Sendable`: one drawing writes one PDF.
 final class PDFSink {
+    /// Where the bytes go: a growing buffer or a file.
     private enum Target {
+        /// A buffer in memory.
         case memory(CFMutableData)
+        /// A file handle and the file's URL.
         case file(FileHandle, URL)
     }
 
+    /// Where the bytes go.
     private let target: Target
     /// Bytes made and not yet handed to the file.
     private var pending: [UInt8] = []
@@ -87,6 +96,7 @@ final class PDFSink {
         guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
             throw RenderError.pdfContextUnavailable
         }
+
         target = .file(try FileHandle(forWritingTo: url), url)
     }
 
@@ -94,58 +104,75 @@ final class PDFSink {
     func consumer() -> CGDataConsumer? {
         var callbacks = CGDataConsumerCallbacks(
             putBytes: { info, bytes, count in
+
                 guard let info else { return 0 }
+
                 Unmanaged<PDFSink>.fromOpaque(info).takeUnretainedValue()
                     .write(UnsafeRawBufferPointer(start: bytes, count: count))
                 return count
             },
             releaseConsumer: { info in
+
                 guard let info else { return }
+
                 Unmanaged<PDFSink>.fromOpaque(info).release()
             }
         )
         let info = Unmanaged.passRetained(self).toOpaque()
+
         guard let consumer = CGDataConsumer(info: info, cbks: &callbacks) else {
             Unmanaged<PDFSink>.fromOpaque(info).release()
             return nil
         }
+
         return consumer
     }
 
+    /// Appends `bytes`, and flushes to the file once enough have gathered.
     func write(_ bytes: UnsafeRawBufferPointer) {
         guard !bytes.isEmpty else { return }
+
         count += bytes.count
+
         switch target {
         case .memory(let data):
             guard let base = bytes.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+
             CFDataAppendBytes(data, base, bytes.count)
         case .file:
             pending.append(contentsOf: bytes)
+
             if pending.count >= 1 << 20 { flushPending() }
         }
     }
 
+    /// Appends `data`.
     func write(_ data: Data) {
         data.withUnsafeBytes { write($0) }
     }
 
+    /// Appends the UTF-8 bytes of `text`.
     func write(_ text: String) {
         write(Data(text.utf8))
     }
 
+    /// Hands the pending bytes to the file, recording the first failure.
     private func flushPending() {
         guard case .file(let handle, _) = target, !pending.isEmpty else { return }
+
         do {
             if failure == nil { try handle.write(contentsOf: pending) }
         } catch {
             failure = error
         }
+
         pending.removeAll(keepingCapacity: true)
     }
 
     /// Everything written so far handed on, or the first failure to.
     func flush() throws {
         flushPending()
+
         if let failure { throw failure }
     }
 
@@ -153,6 +180,7 @@ final class PDFSink {
     /// of the bytes in memory — which `write` may move as it grows.
     func written() throws -> PDFFile {
         try flush()
+
         switch target {
         case .memory(let data):
             return try PDFFile(bytes: Data(data as Data))
@@ -164,6 +192,7 @@ final class PDFSink {
     /// The file closed, once everything is in it.
     func close() throws {
         try flush()
+
         if case .file(let handle, _) = target { try handle.close() }
     }
 }
@@ -172,16 +201,19 @@ final class PDFSink {
 struct PreparedInk: Sendable {
     /// Deflated, in pieces.
     let content: [Data]
+    /// The entries of each graphics state the content names, by index.
     let states: [String]
     /// Deflated already, as the writer made them.
     let masks: [InkStream.Mask]
     /// The transparency groups the content paints (`InkStream.Group`).
     let groups: [InkStream.Group]
+    /// Whether the content names the colour space `/RMIc`.
     let usesColorSpace: Bool
 
     /// What `stream` wrote, or `nil` for a page with none.
     init?(_ stream: InkStream) {
         guard let ink = stream.finish() else { return nil }
+
         content = ink.content
         states = ink.states
         masks = ink.masks
@@ -207,14 +239,20 @@ struct PreparedInk: Sendable {
         _ group: InkStream.Group, length: Int, space: PDFObject, resource: (String) -> PDFObject
     ) -> [String: PDFObject] {
         var resources: [String: PDFObject] = [:]
+
         if group.usesColorSpace {
             resources["ColorSpace"] = .dictionary([InkStream.colorSpaceName: resource(InkStream.colorSpaceName)])
         }
+
         func names(_ prefix: String, _ indices: [Int]) -> PDFObject {
-            .dictionary(Dictionary(uniqueKeysWithValues: indices.map { ("\(prefix)\($0)", resource("\(prefix)\($0)")) }))
+            .dictionary(
+                Dictionary(uniqueKeysWithValues: indices.map { ("\(prefix)\($0)", resource("\(prefix)\($0)")) }))
         }
+
         if !group.states.isEmpty { resources["ExtGState"] = names(InkStream.statePrefix, group.states) }
+
         if !group.masks.isEmpty { resources["XObject"] = names(InkStream.maskPrefix, group.masks) }
+
         return [
             "Type": .name("XObject"), "Subtype": .name("Form"), "FormType": .integer(1),
             // The text CoreGraphics prints, as it stands: `.string` is
@@ -259,15 +297,20 @@ final class InkUpdate {
     /// CoreGraphics' names and the ink's (`InkStream`).
     static let templateName = "RMIt"
 
+    /// What one page needs of the spooled objects.
     private struct PageRecord {
+        /// The page's index.
         let index: Int
         /// The ink's content stream, where the page has ink.
         let content: Int?
+        /// The graphics states the page names, by index among the spooled objects.
         let states: [Int]
+        /// The masks the page names, by index among the spooled objects.
         let masks: [Int]
         /// The ink's transparency groups, by the index of their Forms
         /// among the spooled objects.
         let groups: [Int]
+        /// Whether the page names the colour space `/RMIc`.
         let usesColorSpace: Bool
         /// The shared template the page starts with, by its index in
         /// `templates`.
@@ -279,15 +322,23 @@ final class InkUpdate {
     /// without its operators, its length, and the spooled object of each
     /// resource it names, by the name.
     private struct GroupForm {
+        /// The group with its operators.
         let group: InkStream.Group
+        /// The length of the Form's content stream.
         let length: Int
+        /// The spooled object of each resource the group names, by the name.
         let objects: [String: Int]
     }
 
+    /// The spooled object bodies.
     private let spool = Spool()
+    /// The pages added so far.
     private var pages: [PageRecord] = []
+    /// The spooled object of each graphics state, by its entries.
     private var stateObjects: [String: Int] = [:]
+    /// The spooled object of each mask, by its digest.
     private var maskObjects: [SHA256.Digest: Int] = [:]
+    /// Whether any page names the colour space `/RMIc`.
     private var usesColorSpace = false
     /// The groups' Forms, by their index among the spooled objects: their
     /// dictionaries name objects numbered only once the update is.
@@ -318,9 +369,11 @@ final class InkUpdate {
         if let last = pages.last, last.index >= index {
             throw PDFReadError.malformed("ink for page \(index) after page \(last.index)")
         }
+
         if let template, !templates.indices.contains(template) {
             throw PDFReadError.malformed("page \(index) shares no template \(template)")
         }
+
         guard let ink else {
             if let template {
                 pages.append(
@@ -330,16 +383,22 @@ final class InkUpdate {
                     )
                 )
             }
+
             return
         }
+
         let states = try ink.states.map { entries in
+
             if let known = stateObjects[entries] { return known }
+
             let number = try spool.add([Data("<< /Type /ExtGState \(entries) >>".utf8)])
             stateObjects[entries] = number
             return number
         }
         let masks = try ink.masks.map { mask in
+
             if let known = maskObjects[mask.digest] { return known }
+
             let size = self.masks.dimensions(of: mask.digest, width: mask.width, height: mask.height)
             let length = mask.deflated.reduce(0) { $0 + $1.count }
             let head = Data(
@@ -359,8 +418,11 @@ final class InkUpdate {
         let groups = try ink.groups.map { group in
             let number = try spool.add(group.content)
             var objects: [String: Int] = [:]
+
             for index in group.states { objects["\(InkStream.statePrefix)\(index)"] = states[index] }
+
             for index in group.masks { objects["\(InkStream.maskPrefix)\(index)"] = masks[index] }
+
             groupForms[number] = GroupForm(
                 group: InkStream.Group(
                     content: [], box: group.box, states: group.states, masks: group.masks,
@@ -389,24 +451,33 @@ final class InkUpdate {
     /// shared template.
     func finish(into sink: PDFSink) throws {
         defer { spool.discard() }
+
         guard !pages.isEmpty else { return }
+
         let base = try sink.written()
+
         guard !base.usesCrossReferenceStreams else {
             throw PDFReadError.malformed("CoreGraphics wrote a cross-reference stream")
         }
+
         let basePages = try base.pages()
+
         guard let lastPage = pages.last, lastPage.index < basePages.count else {
             throw PDFReadError.malformed("ink for a page CoreGraphics did not draw")
         }
+
         let start = max(base.highestObjectNumber + 1, base.trailer["Size"]?.intValue ?? 1)
         var next = start + 2
         func reserve(_ wanted: Bool) -> Int? {
             guard wanted else { return nil }
+
             next += 1
             return next - 1
         }
-        let profile = reserve(usesColorSpace), space = reserve(usesColorSpace)
-        let groupProfile = reserve(!groupForms.isEmpty), groupSpace = reserve(!groupForms.isEmpty)
+        let profile = reserve(usesColorSpace)
+        let space = reserve(usesColorSpace)
+        let groupProfile = reserve(!groupForms.isEmpty)
+        let groupSpace = reserve(!groupForms.isEmpty)
         let numbers = Numbers(
             open: start, close: start + 1, profile: profile, space: space, groupProfile: groupProfile,
             groupSpace: groupSpace, first: next
@@ -422,6 +493,7 @@ final class InkUpdate {
         func end() { sink.write("\nendobj\n") }
 
         if base.bytes.last != 0x0A { sink.write("\n") }
+
         // A page's own drawing may leave its graphics state changed, and the
         // ink must start from PDF's initial one, as it would have.
         for (number, text) in [(numbers.open, "q\n"), (numbers.close, "Q\n")] {
@@ -429,11 +501,13 @@ final class InkUpdate {
             sink.write("<< /Length \(text.utf8.count) >>\nstream\n\(text)\nendstream")
             end()
         }
+
         if let profile = numbers.profile, let space = numbers.space {
             // The profile CoreGraphics paints its RGB colours through: sRGB's.
             guard let icc = CGColorSpace(name: CGColorSpace.sRGB)?.copyICCData() as Data? else {
                 throw RenderError.pdfContextUnavailable
             }
+
             let deflated = PDFWriter.flate(icc)
             begin(profile)
             sink.write("<< /N 3 /Alternate /DeviceRGB /Length \(deflated.count) /Filter /FlateDecode >>\nstream\n")
@@ -444,9 +518,11 @@ final class InkUpdate {
             sink.write("[ /ICCBased \(profile) 0 R ]")
             end()
         }
+
         if let profile = numbers.groupProfile, let space = numbers.groupSpace {
             // The profile CoreGraphics' transparency layers blend in.
             guard let icc = PreparedInk.groupProfile else { throw RenderError.pdfContextUnavailable }
+
             let deflated = PDFWriter.flate(icc)
             begin(profile)
             sink.write("<< /N 3 /Alternate /DeviceRGB /Length \(deflated.count) /Filter /FlateDecode >>\nstream\n")
@@ -457,15 +533,19 @@ final class InkUpdate {
             sink.write("[ /ICCBased \(profile) 0 R ]")
             end()
         }
+
         try spool.copy { index, body in
             begin(numbers.first + index)
+
             if let form = groupForms[index], let space = numbers.groupSpace {
                 let dictionary = PreparedInk.groupDictionary(
                     form.group, length: form.length, space: .reference(number: space, generation: 0)
                 ) { name in
+
                     if name == InkStream.colorSpaceName, let colors = numbers.space {
                         return .reference(number: colors, generation: 0)
                     }
+
                     return form.objects[name].map { .reference(number: numbers.first + $0, generation: 0) } ?? .null
                 }
                 sink.write(PDFWriter.bytes(of: .dictionary(dictionary)))
@@ -475,22 +555,28 @@ final class InkUpdate {
             } else {
                 sink.write(body)
             }
+
             end()
+
             if index.isMultiple(of: 64) { try sink.flush() }
         }
         // The shared templates after the spooled objects: each one's objects,
         // its Form, and the stream that draws it, `/RMIt Do`.
         next = numbers.first + spool.count
         var invocations: [(form: Int, stream: Int)] = []
+
         for template in templates {
             let renumbering = template.objects.indices.map { next + $0 }
             next += template.objects.count
+
             for object in template.objects {
                 begin(renumbering[object.number])
                 sink.write(PDFWriter.bytes(of: PDFOverlayWriter.renumbered(object.object, to: renumbering)))
                 end()
             }
-            let form = next, stream = next + 1
+
+            let form = next
+            let stream = next + 1
             next += 2
             begin(form)
             sink.write(PDFWriter.bytes(of: PDFOverlayWriter.renumbered(template.form, to: renumbering)))
@@ -507,20 +593,24 @@ final class InkUpdate {
             begin(page.number, generation: base.generations[page.number] ?? 0)
             let template = record.template.map { invocations[$0] }
             sink.write(
-                PDFWriter.bytes(of: .dictionary(try extended(page, record, template: template, in: base, numbers: numbers)))
+                PDFWriter.bytes(
+                    of: .dictionary(try extended(page, record, template: template, in: base, numbers: numbers)))
             )
             end()
         }
+
         let table = sink.count
         sink.write(PDFOverlayWriter().crossReferenceTable(offsets, generations: generations))
         var trailer: [String: PDFObject] = [
             "Size": .integer(max(start, (offsets.keys.max() ?? 0) + 1)),
             "Prev": .integer(base.lastCrossReference),
         ]
+
         // What identifies the document is CoreGraphics' word, carried over.
         for key in ["Root", "Info", "ID"] {
             if let value = base.trailer[key] { trailer[key] = value }
         }
+
         var text = Data("trailer\n".utf8)
         PDFWriter.append(.dictionary(trailer), to: &text)
         text.append(contentsOf: Array("\nstartxref\n\(table)\n%%EOF\n".utf8))
@@ -534,12 +624,19 @@ final class InkUpdate {
     /// group, and the first of the spooled objects, which follow one another
     /// from it.
     private struct Numbers {
+        /// The number of the wrapper's opening stream.
         let open: Int
+        /// The number of the wrapper's closing stream.
         let close: Int
+        /// The colour profile object, where any ink is coloured.
         let profile: Int?
+        /// The colour space object, where any ink is coloured.
         let space: Int?
+        /// The profile of the space groups blend in, where any ink has a group.
         let groupProfile: Int?
+        /// The space groups blend in, where any ink has a group.
         let groupSpace: Int?
+        /// The number of the first spooled object.
         let first: Int
     }
 
@@ -553,7 +650,9 @@ final class InkUpdate {
         let first = numbers.first
         var dictionary = page.dictionary
         let own = try Self.contents(of: page.dictionary["Contents"], in: base)
-        let drawn = record.content.map { [reference(numbers.open)] + own + [reference(numbers.close), reference(first + $0)] }
+        let drawn = record.content.map {
+            [reference(numbers.open)] + own + [reference(numbers.close), reference(first + $0)]
+        }
         // The template is drawn first, as CoreGraphics drew it, and a Form
         // leaves the graphics state as it found it: what CoreGraphics drew
         // after it starts where it started.
@@ -561,19 +660,29 @@ final class InkUpdate {
         var resources = try base.resolve(page.resources).dictionaryValue ?? [:]
         func add(_ key: String, _ entries: [(name: String, number: Int)]) throws {
             guard !entries.isEmpty else { return }
+
             var existing = try base.resolve(resources[key]).dictionaryValue ?? [:]
+
             for entry in entries {
                 // The names are the writer's own; one CoreGraphics also used
                 // would hand its object to the ink.
                 guard existing[entry.name] == nil else {
                     throw PDFReadError.malformed("the resource name \(entry.name) is taken")
                 }
+
                 existing[entry.name] = reference(entry.number)
             }
+
             resources[key] = .dictionary(existing)
         }
-        if record.usesColorSpace, let space = numbers.space { try add("ColorSpace", [(InkStream.colorSpaceName, space)]) }
-        try add("ExtGState", record.states.enumerated().map { ("\(InkStream.statePrefix)\($0.offset)", first + $0.element) })
+
+        if record.usesColorSpace, let space = numbers.space {
+            try add("ColorSpace", [(InkStream.colorSpaceName, space)])
+        }
+
+        try add(
+            "ExtGState", record.states.enumerated().map { ("\(InkStream.statePrefix)\($0.offset)", first + $0.element) }
+        )
         try add(
             "XObject",
             record.masks.enumerated().map { ("\(InkStream.maskPrefix)\($0.offset)", first + $0.element) }
@@ -588,63 +697,83 @@ final class InkUpdate {
     /// either; the streams left as the references they are.
     private static func contents(of object: PDFObject?, in file: PDFFile) throws -> [PDFObject] {
         guard let object else { return [] }
+
         if case .null = try file.resolve(object) { return [] }
+
         if case .array(let items) = object { return items }
+
         if case .reference = object, case .array(let items) = try file.resolve(object) { return items }
+
         return [object]
     }
 
     /// The bodies of the update's objects as they are added, in memory until
     /// they are many, then in a file of their own.
     private final class Spool {
+        /// The size in bytes up to which the bodies stay in memory.
         private static let memoryLimit = 8 << 20
         /// Room for the limit set aside once and reused: grown a step at a
         /// time and dropped at every spill, the buffer left a trail of freed
         /// blocks the size of each step that the process kept, more of them
         /// the longer the document.
         private var memory: [UInt8] = []
+        /// The spill file, once the memory limit is passed.
         private var file: (handle: FileHandle, url: URL)?
+        /// The length of each body, in order.
         private var lengths: [Int] = []
 
+        /// The number of bodies added.
         var count: Int { lengths.count }
 
         /// A body of `pieces` added; its index among the bodies.
         func add(_ pieces: [Data]) throws -> Int {
             if memory.capacity == 0 { memory.reserveCapacity(Self.memoryLimit + (1 << 20)) }
+
             var length = 0
+
             for piece in pieces {
                 memory.append(contentsOf: piece)
                 length += piece.count
             }
+
             lengths.append(length)
+
             if memory.count >= Self.memoryLimit {
                 if file == nil {
                     let url = FileManager.default.temporaryDirectory
                         .appendingPathComponent(".rmrender-ink-\(UUID().uuidString)")
+
                     guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
                         throw RenderError.pdfContextUnavailable
                     }
+
                     file = (try FileHandle(forUpdating: url), url)
                 }
+
                 try file?.handle.write(contentsOf: memory)
                 memory.removeAll(keepingCapacity: true)
             }
+
             return lengths.count - 1
         }
 
         /// Every body, in order, handed to `body`.
         func copy(_ body: (Int, Data) throws -> Void) throws {
             var index = 0
+
             if let file {
                 try file.handle.seek(toOffset: 0)
                 // What has been read and not yet handed on starts at `cursor`.
                 var held = Data()
                 var cursor = 0
+
                 while index < lengths.count {
                     let length = lengths[index]
+
                     if held.count - cursor < length {
                         held = Data(held[cursor...])
                         cursor = 0
+
                         while held.count < length {
                             // In a pool of its own: what `FileHandle` reads is
                             // let go when a pool drains, and the thread this
@@ -653,18 +782,24 @@ final class InkUpdate {
                             let read = try autoreleasepool {
                                 try file.handle.read(upToCount: max(1 << 20, length - held.count))
                             }
+
                             guard let read, !read.isEmpty else { break }
+
                             held.append(read)
                         }
+
                         // The file holds whole bodies; the rest are in memory.
                         guard held.count >= length else { break }
                     }
+
                     try body(index, held[cursor..<cursor + length])
                     cursor += length
                     index += 1
                 }
             }
+
             var offset = memory.startIndex
+
             while index < lengths.count {
                 let length = lengths[index]
                 try body(index, Data(memory[offset..<offset + length]))
@@ -673,11 +808,13 @@ final class InkUpdate {
             }
         }
 
+        /// Closes and removes the spill file, if there is one.
         func discard() {
             if let file {
                 try? file.handle.close()
                 try? FileManager.default.removeItem(at: file.url)
             }
+
             file = nil
             memory = []
         }

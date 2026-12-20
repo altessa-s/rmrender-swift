@@ -4,9 +4,10 @@
 
 import CoreGraphics
 import Foundation
-@testable import RMRender
 import RMLines
 import Testing
+
+@testable import RMRender
 
 // The transparency layers of the ink — the pieces an eraser left of one
 // shader stroke — written as groups in CoreGraphics' place
@@ -16,13 +17,17 @@ import Testing
 /// of layer closes the one open and opens the next, as `PageRenderer.draw`
 /// does.
 private struct Member {
+    /// The layer the mark is drawn in.
     let layer: Int
+    /// What the mark paints.
     let paint: PageRenderer.StrokePaint
 }
 
 /// The alpha and the blend of each layer.
 private struct Layer {
+    /// The opacity of the layer.
     let alpha: Double
+    /// Whether the layer darkens what is under it.
     let darkens: Bool
 }
 
@@ -41,58 +46,77 @@ private func groupPage(
     let context = try #require(CGContext(consumer: consumer, mediaBox: &media, nil))
     let update = InkUpdate()
     var info: [String: Any] = [kCGPDFContextMediaBox as String: Data(bytes: &media, count: MemoryLayout<CGRect>.size)]
+
     if var crop {
         info[kCGPDFContextCropBox as String] = Data(bytes: &crop, count: MemoryLayout<CGRect>.size)
     }
+
     context.beginPDFPage(info as CFDictionary)
+
     if !written {
         context.saveGState()
         context.concatenate(transform)
         var open = 0
+
         for member in members {
             if member.layer != open {
                 if open != 0 {
                     context.endTransparencyLayer()
                     context.restoreGState()
                 }
+
                 if let layer = layers[member.layer] {
                     context.saveGState()
                     context.setBlendMode(layer.darkens ? .darken : .normal)
                     context.setAlpha(layer.alpha)
                     context.beginTransparencyLayer(auxiliaryInfo: nil)
                 }
+
                 open = member.layer
             }
+
             member.paint.draw(in: context)
         }
+
         if open != 0 {
             context.endTransparencyLayer()
             context.restoreGState()
         }
+
         context.restoreGState()
     }
+
     context.endPDFPage()
+
     if written {
         let placed = try #require(PageRenderer.contextTransform { $0.concatenate(transform) })
         let stream = try #require(InkStream(transform: placed, box: box))
         var open = 0
+
         for member in members {
             if member.layer != open {
                 if open != 0 { stream.endGroup() }
+
                 if let layer = layers[member.layer] { stream.beginGroup(alpha: layer.alpha, darkens: layer.darkens) }
+
                 open = member.layer
             }
+
             member.paint.write(into: stream)
         }
+
         if open != 0 { stream.endGroup() }
+
         try update.append(try #require(PreparedInk(stream)), page: 0)
     }
+
     context.closePDF()
     try update.finish(into: sink)
     try sink.close()
     return data as Data
 }
 
+/// A mark of `shape` in colour `rgb`, drawn in `layer`.
 private func paint(
     _ shape: PageRenderer.StrokePaint.Shape, _ rgb: (Double, Double, Double), alpha: Double = 1, darkens: Bool = false,
     layer: Int = 0
@@ -100,7 +124,8 @@ private func paint(
     Member(
         layer: layer,
         paint: PageRenderer.StrokePaint(
-            shape: shape, red: rgb.0, green: rgb.1, blue: rgb.2, alpha: alpha, darkens: darkens, inSharedLayer: layer != 0
+            shape: shape, red: rgb.0, green: rgb.1, blue: rgb.2, alpha: alpha, darkens: darkens,
+            inSharedLayer: layer != 0
         )
     )
 }
@@ -115,11 +140,15 @@ private func groupedMarks(alpha: Double, darkens: Bool) -> (members: [Member], l
     func path(_ points: [(Double, Double)], closed: Bool = true) -> CGMutablePath {
         let path = CGMutablePath()
         path.addLines(between: points.map { CGPoint(x: $0.0, y: $0.1) })
+
         if closed { path.closeSubpath() }
+
         return path
     }
     let under = path([(-500, 200), (400, 200), (400, 900), (-500, 900)])
-    let swipe: [CGPoint] = [(-600, 300.25), (-300, 260), (0, 420), (350.5, 330), (200, 520)].map { CGPoint(x: $0.0, y: $0.1) }
+    let swipe: [CGPoint] = [(-600, 300.25), (-300, 260), (0, 420), (350.5, 330), (200, 520)].map {
+        CGPoint(x: $0.0, y: $0.1)
+    }
     let corner: [CGPoint] = [(-400, 700), (-100, 600), (-380, 560)].map { CGPoint(x: $0.0, y: $0.1) }
     let box = CGMutablePath()
     box.move(to: CGPoint(x: -100, y: 750))
@@ -165,28 +194,37 @@ private func groupedMarks(alpha: Double, darkens: Bool) -> (members: [Member], l
     members.append(paint(.line(points: edge, width: 60, cap: .round, join: .round), (0.7, 0.7, 0.1), layer: 5))
     members.append(paint(.fill(path([(0, 290), (10, 290), (10, 295)]).subtracting(cut)), (0.7, 0.7, 0.1), layer: 6))
     var layers: [Int: Layer] = [:]
+
     for key in [1, 2, 3, 4, 5, 6] { layers[key] = Layer(alpha: alpha, darkens: darkens) }
+
     layers[7] = Layer(alpha: 0.3, darkens: true)
     return (members, layers)
 }
 
 /// The tablet's page placed as the notebook places it, on a box whose
 /// origin is not the page's.
-private let tabletTransform = CGAffineTransform(translationX: 306, y: -8.5).scaledBy(x: 0.4358974358974359, y: 0.4358974358974359)
+private let tabletTransform = CGAffineTransform(translationX: 306, y: -8.5).scaledBy(
+    x: 0.4358974358974359, y: 0.4358974358974359)
 
+/// How often `needle` occurs in `pdf`.
 private func count(_ needle: String, in pdf: Data) -> Int {
     String(decoding: pdf, as: UTF8.self).components(separatedBy: needle).count - 1
 }
 
+/// Draws grouped marks natively and written at several alphas on two boxes and expects six
+/// transparency groups in both, no `/Fm` form, and no differing pixels at scales 1, 2.5 and 6.25.
 @Test(
     "Written layers paint what CoreGraphics' transparency layers paint, for each blend and a range of alphas",
     arguments: [false, true], [0, 0.25, 0.6, 1]
 )
 func layersPaintAsCoreGraphicsLayers(darkens: Bool, alpha: Double) throws {
     let marks = groupedMarks(alpha: alpha, darkens: darkens)
+
     for box in [CGRect(x: 0, y: 0, width: 612, height: 816), CGRect(x: -40, y: -25.5, width: 652, height: 860)] {
-        let native = try groupPage(marks.members, layers: marks.layers, transform: tabletTransform, box: box, written: false)
-        let written = try groupPage(marks.members, layers: marks.layers, transform: tabletTransform, box: box, written: true)
+        let native = try groupPage(
+            marks.members, layers: marks.layers, transform: tabletTransform, box: box, written: false)
+        let written = try groupPage(
+            marks.members, layers: marks.layers, transform: tabletTransform, box: box, written: true)
         // Written, not drawn: no Form of CoreGraphics', and as many groups
         // as it wrote layers — none for those off the page or erased away.
         #expect(count("/Fm", in: written) == 0)
@@ -199,21 +237,28 @@ func layersPaintAsCoreGraphicsLayers(darkens: Bool, alpha: Double) throws {
     }
 }
 
+/// Draws a 0.4 alpha darkening layer on a Letter-sized media box with a smaller crop box and
+/// expects the written page to match the native one at scales 1 and 2.5.
 @Test("A layer is clipped to the media box, not the crop box")
 func layersClipToTheMediaBox() throws {
     let marks = groupedMarks(alpha: 0.4, darkens: true)
-    let box = CGRect(x: 0, y: 0, width: 612, height: 816), crop = CGRect(x: 100, y: 120, width: 300, height: 400)
+    let box = CGRect(x: 0, y: 0, width: 612, height: 816)
+    let crop = CGRect(x: 100, y: 120, width: 300, height: 400)
     let native = try groupPage(
         marks.members, layers: marks.layers, transform: tabletTransform, box: box, crop: crop, written: false
     )
     let written = try groupPage(
         marks.members, layers: marks.layers, transform: tabletTransform, box: box, crop: crop, written: true
     )
+
     for scale in [1, 2.5] {
         #expect(try InkTesting.differingPixels(native, written, page: 1, scale: scale) == 0, "scale \(scale)")
     }
 }
 
+/// Draws two squares in one layer at alpha 0.3, then an opaque square after it, and expects the
+/// written content to end the group before the next paint so the later square stays opaque, as in
+/// the native page.
 @Test("A layer's alpha ends with it: opaque ink after a translucent layer is opaque", arguments: [false, true])
 func layerAlphaEndsWithTheLayer(translucentBefore: Bool) throws {
     let left = CGPath(rect: CGRect(x: -600, y: 100, width: 400, height: 400), transform: nil)
@@ -230,10 +275,12 @@ func layerAlphaEndsWithTheLayer(translucentBefore: Bool) throws {
     // The group painted inside `q`/`Q`, its alpha and blend ending there.
     let content = String(decoding: try InkTesting.content(of: written, page: 1), as: UTF8.self)
     let painted = try #require(content.range(of: "/RMIf0 Do\nQ\n"))
-    let opened = try #require(content.range(of: "q\n", options: .backwards, range: content.startIndex..<painted.lowerBound))
+    let opened = try #require(
+        content.range(of: "q\n", options: .backwards, range: content.startIndex..<painted.lowerBound))
     let between = content[opened.upperBound..<painted.lowerBound]
     #expect(between.allSatisfy { !"cfSmlre".contains($0) }, "\(between)")
     if !translucentBefore { #expect(between.contains("gs")) }
+
     // The opaque square, well inside it: as dark as drawn, not at 0.3.
     let raster = try InkTesting.raster(written, page: 1, scale: 1)
     let x = Int((300 * tabletTransform.a + tabletTransform.tx).rounded())
@@ -243,23 +290,30 @@ func layerAlphaEndsWithTheLayer(translucentBefore: Bool) throws {
     #expect(try InkTesting.differingPixels(native, written, page: 1, scale: 2) == 0)
 }
 
+/// Reads the colour space of each transparency group in a native and a written page and expects the
+/// same set of ICC profile bytes, the Generic RGB profile.
 @Test("A group blends in the profile CoreGraphics' layers blend in: Generic RGB, byte for byte")
 func groupsBlendInCoreGraphicsProfile() throws {
     let marks = groupedMarks(alpha: 0.5, darkens: true)
     let box = CGRect(x: 0, y: 0, width: 612, height: 816)
-    let native = try groupPage(marks.members, layers: marks.layers, transform: tabletTransform, box: box, written: false)
-    let written = try groupPage(marks.members, layers: marks.layers, transform: tabletTransform, box: box, written: true)
+    let native = try groupPage(
+        marks.members, layers: marks.layers, transform: tabletTransform, box: box, written: false)
+    let written = try groupPage(
+        marks.members, layers: marks.layers, transform: tabletTransform, box: box, written: true)
     func profiles(_ pdf: Data) throws -> Set<Data> {
         let file = try PDFFile(bytes: pdf)
         var found: Set<Data> = []
+
         for number in file.offsets.keys {
             guard case .stream(let dictionary, _) = try file.object(number),
-                  let group = try file.resolve(dictionary["Group"]).dictionaryValue,
-                  let space = try file.resolve(group["CS"]).arrayValue, space.count == 2,
-                  case .stream(let profile, let bytes) = try file.resolve(space[1])
+                let group = try file.resolve(dictionary["Group"]).dictionaryValue,
+                let space = try file.resolve(group["CS"]).arrayValue, space.count == 2,
+                case .stream(let profile, let bytes) = try file.resolve(space[1])
             else { continue }
+
             found.insert(try file.decode(profile, bytes))
         }
+
         return found
     }
     let expected = try #require(PreparedInk.groupProfile)
@@ -276,20 +330,28 @@ private func randomPath(_ marks: inout Marks, x: Double, y: Double, spread: Doub
     let path = CGMutablePath()
     var current = CGPoint(x: x + marks.uniform(-spread, spread) / 2, y: y + marks.uniform(-spread, spread) / 2)
     path.move(to: current)
+
     for _ in 0...marks.below(4) {
-        let next = CGPoint(x: current.x + marks.uniform(-spread, spread) / 2, y: current.y + marks.uniform(-spread, spread) / 2)
+        let next = CGPoint(
+            x: current.x + marks.uniform(-spread, spread) / 2, y: current.y + marks.uniform(-spread, spread) / 2)
+
         if marks.below(2) == 0 {
             path.addLine(to: next)
         } else {
             path.addCurve(
                 to: next,
-                control1: CGPoint(x: current.x + marks.uniform(-spread, spread), y: current.y + marks.uniform(-spread, spread)),
-                control2: CGPoint(x: next.x + marks.uniform(-spread, spread), y: next.y + marks.uniform(-spread, spread))
+                control1: CGPoint(
+                    x: current.x + marks.uniform(-spread, spread), y: current.y + marks.uniform(-spread, spread)),
+                control2: CGPoint(
+                    x: next.x + marks.uniform(-spread, spread), y: next.y + marks.uniform(-spread, spread))
             )
         }
+
         current = next
     }
+
     if closed { path.closeSubpath() }
+
     return path
 }
 
@@ -297,12 +359,14 @@ private func randomPath(_ marks: inout Marks, x: Double, y: Double, spread: Doub
 private func points(of path: CGPath) -> [CGPoint] {
     var points: [CGPoint] = []
     path.applyWithBlock { element in
-        let count = switch element.pointee.type {
-        case .moveToPoint, .addLineToPoint: 1
-        case .addQuadCurveToPoint: 2
-        case .addCurveToPoint: 3
-        default: 0
-        }
+        let count =
+            switch element.pointee.type {
+            case .moveToPoint, .addLineToPoint: 1
+            case .addQuadCurveToPoint: 2
+            case .addCurveToPoint: 3
+            default: 0
+            }
+
         for index in 0..<count { points.append(element.pointee.points[index]) }
     }
     return points
@@ -312,11 +376,15 @@ private func points(of path: CGPath) -> [CGPoint] {
 /// has none.
 private func firstBox(_ pdf: Data) -> [String] {
     let text = String(decoding: pdf, as: UTF8.self)
+
     guard let start = text.range(of: "/BBox ["), let end = text.range(of: "]", range: start.upperBound..<text.endIndex)
     else { return [] }
+
     return text[start.upperBound..<end.lowerBound].split(separator: " ").map(String.init)
 }
 
+/// Builds 300 random layers of random members at five scales and expects each written group's box
+/// to print the same numbers as the native layer's.
 @Test("A group's box is printed as CoreGraphics prints its layer's, for random layers of every kind of member")
 func groupBoxesAreCoreGraphics() throws {
     var marks = Marks(random: SplitMix64(seed: 0x6B0C5))
@@ -324,45 +392,53 @@ func groupBoxesAreCoreGraphics() throws {
     let bits = StrokeGrainMask.Bits(
         width: 64, height: 8, bytesPerRow: 8, data: (0..<64).map { _ in UInt8(truncatingIfNeeded: marks.random.next()) }
     )
-    var compared = 0, missing = 0
+    var compared = 0
+    var missing = 0
+
     for round in 0..<300 {
         let scale = scales[round % scales.count]
         let box = CGRect(x: 0, y: 0, width: 1404 * scale, height: 1872 * scale)
         let transform = CGAffineTransform(translationX: 702 * scale, y: 0).scaledBy(x: scale, y: scale)
-        let x = marks.uniform(-400, 400), y = marks.uniform(300, 1500)
+        let x = marks.uniform(-400, 400)
+        let y = marks.uniform(300, 1500)
         let spread = marks.below(5) == 0 ? 2000 : marks.uniform(30, 500)
         var members: [(draw: (CGContext) -> Void, write: (InkStream) -> Void)] = []
+
         for _ in 0...marks.below(4) {
             let kind = marks.below(5)
             let rgb = (marks.uniform(0, 1), marks.uniform(0, 1), marks.uniform(0, 1))
             let stroked = kind == 0
             let outline = randomPath(&marks, x: x, y: y, spread: spread, closed: !stroked)
-            let shape: CGPath = kind >= 3
+            let shape: CGPath =
+                kind >= 3
                 ? outline.subtracting(randomPath(&marks, x: x, y: y, spread: spread, closed: true)) : outline
+
             if stroked {
-                let width = marks.uniform(0.5, 40), limit = marks.below(2) == 0 ? 10 : marks.uniform(1, 6)
+                let width = marks.uniform(0.5, 40)
+                let limit = marks.below(2) == 0 ? 10 : marks.uniform(1, 6)
                 let cap = [CGLineCap.butt, .round, .square][marks.below(3)]
                 let join = [CGLineJoin.miter, .round, .bevel][marks.below(3)]
                 let line = points(of: outline)
-                members.append((
-                    draw: { context in
-                        context.saveGState()
-                        context.setStrokeColor(red: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
-                        context.setLineWidth(width)
-                        context.setLineCap(cap)
-                        context.setLineJoin(join)
-                        context.setMiterLimit(limit)
-                        context.addLines(between: line)
-                        context.strokePath()
-                        context.restoreGState()
-                    },
-                    write: { stream in
-                        stream.stroke(
-                            line, width: width, cap: cap, join: join, miterLimit: limit, red: rgb.0, green: rgb.1,
-                            blue: rgb.2, alpha: 1, darkens: false
-                        )
-                    }
-                ))
+                members.append(
+                    (
+                        draw: { context in
+                            context.saveGState()
+                            context.setStrokeColor(red: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
+                            context.setLineWidth(width)
+                            context.setLineCap(cap)
+                            context.setLineJoin(join)
+                            context.setMiterLimit(limit)
+                            context.addLines(between: line)
+                            context.strokePath()
+                            context.restoreGState()
+                        },
+                        write: { stream in
+                            stream.stroke(
+                                line, width: width, cap: cap, join: join, miterLimit: limit, red: rgb.0, green: rgb.1,
+                                blue: rgb.2, alpha: 1, darkens: false
+                            )
+                        }
+                    ))
             } else {
                 let rectangle = CGRect(
                     x: x + marks.uniform(-spread, spread) * 0.6, y: y + marks.uniform(-spread, spread) * 0.6,
@@ -386,7 +462,9 @@ func groupBoxesAreCoreGraphics() throws {
         context.setBlendMode(.darken)
         context.setAlpha(0.5)
         context.beginTransparencyLayer(auxiliaryInfo: nil)
+
         for member in members { member.draw(context) }
+
         context.endTransparencyLayer()
         context.restoreGState()
         context.endPDFPage()
@@ -395,13 +473,16 @@ func groupBoxesAreCoreGraphics() throws {
         let placed = try #require(PageRenderer.contextTransform { $0.concatenate(transform) })
         let stream = try #require(InkStream(transform: placed, box: box))
         stream.beginGroup(alpha: 0.5, darkens: true)
+
         for member in members { member.write(stream) }
+
         stream.endGroup()
         let expected = firstBox(data as Data)
         let written = stream.finish()?.groups.first?.box ?? []
         #expect(written == expected, "round \(round): CoreGraphics \(expected), written \(written)")
         if expected.isEmpty { missing += 1 } else { compared += 1 }
     }
+
     // Both kinds came up: layers that reach the page, and some that miss it.
     #expect(compared > 200)
     #expect(missing > 0)

@@ -63,9 +63,12 @@ public enum StrokeEnd: Sendable, Hashable {
     /// larger than the tolerance takes a single chord.
     static func arcSteps(radius: Double, sweep: Double) -> Int {
         guard radius.isFinite, sweep.isFinite, radius > chordTolerance else { return 1 }
+
         let widest = 2 * acos(1 - chordTolerance / radius)
         let steps = (abs(sweep) / widest).rounded(.up)
+
         guard steps.isFinite else { return maximumArcSteps }
+
         return min(max(Int(steps), 1), maximumArcSteps)
     }
 
@@ -94,8 +97,9 @@ public enum StrokeEnd: Sendable, Hashable {
     /// past it. `nil` for a radius that is not positive or not a number.
     static func roundCap(centre: CGPoint, radius: Double, outward: CGVector) -> [CGPoint]? {
         guard radius.isFinite, radius > 0, outward.dx.isFinite, outward.dy.isFinite,
-              outward.dx != 0 || outward.dy != 0
+            outward.dx != 0 || outward.dy != 0
         else { return nil }
+
         let heading = atan2(Double(outward.dy), Double(outward.dx))
         let steps = max(2, arcSteps(radius: radius, sweep: Double.pi))
         return arc(centre: centre, radius: radius, start: heading + Double.pi / 2, sweep: -Double.pi, steps: steps)
@@ -104,10 +108,14 @@ public enum StrokeEnd: Sendable, Hashable {
     /// The square cap: the band carried half its width further on.
     static func square(centre: CGPoint, radius: Double, outward: CGVector) -> [CGPoint]? {
         guard radius.isFinite, radius > 0, outward.dx.isFinite, outward.dy.isFinite else { return nil }
-        let x = Double(centre.x), y = Double(centre.y)
-        let ox = Double(outward.dx) * radius, oy = Double(outward.dy) * radius
+
+        let x = Double(centre.x)
+        let y = Double(centre.y)
+        let ox = Double(outward.dx) * radius
+        let oy = Double(outward.dy) * radius
         // The rims: the outward direction turned a quarter each way.
-        let rx = -oy, ry = ox
+        let rx = -oy
+        let ry = ox
         return [
             CGPoint(x: x + rx, y: y + ry),
             CGPoint(x: x + rx + ox, y: y + ry + oy),
@@ -119,19 +127,26 @@ public enum StrokeEnd: Sendable, Hashable {
     /// Whether `point` lies inside the convex `polygon`, edges included.
     static func contains(_ polygon: [CGPoint], _ point: CGPoint) -> Bool {
         guard polygon.count >= 3 else { return false }
+
         var sign = 0
+
         for index in polygon.indices {
-            let a = polygon[index], b = polygon[(index + 1) % polygon.count]
+            let a = polygon[index]
+            let b = polygon[(index + 1) % polygon.count]
             let cross = Double(b.x - a.x) * Double(point.y - a.y) - Double(b.y - a.y) * Double(point.x - a.x)
+
             if abs(cross) < 1e-9 { continue }
+
             let side = cross > 0 ? 1 : -1
+
             if sign == 0 { sign = side } else if side != sign { return false }
         }
+
         return true
     }
 }
 
-public extension PenTool {
+extension PenTool {
     /// How a line of this tool joins its segments.
     ///
     /// A round tip turns a corner round. A chisel turns it sharp: the
@@ -148,18 +163,20 @@ public extension PenTool {
 
     /// How this tool's strokes end: flat for the chisel-tipped highlighters,
     /// round for every other tip.
-    var end: StrokeEnd { isHighlighter ? .butt : .round }
+    public var end: StrokeEnd { isHighlighter ? .butt : .round }
 }
 
-public extension Stroke {
+extension Stroke {
     /// How the stroke ends. A tool we have never seen ends round, as most do.
     ///
     /// A flat end needs a direction to be cut across, and a tap that never
     /// moved has none: cut flat it would leave nothing at all. It ends
     /// square instead — the chisel's own footprint, a square of the width.
-    var end: StrokeEnd {
+    public var end: StrokeEnd {
         let end = tool?.end ?? .round
+
         guard end == .butt, let first = points.first else { return end }
+
         return points.contains { $0.x != first.x || $0.y != first.y } ? end : .square
     }
 }

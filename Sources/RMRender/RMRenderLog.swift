@@ -35,7 +35,9 @@ public enum RMRenderLog {
     /// was asked for and could not honour.
     @frozen
     public enum Channel: Sendable {
+        /// The drawing of a page.
         case page
+        /// A template or font the renderer was asked for and could not honour.
         case template
     }
 
@@ -44,7 +46,9 @@ public enum RMRenderLog {
     /// about and carried on (`debug`).
     @frozen
     public enum Level: Sendable {
+        /// The renderer took a path worth knowing about and carried on.
         case debug
+        /// Something is missing from the picture.
         case error
     }
 
@@ -67,14 +71,17 @@ public enum RMRenderLog {
 
     // MARK: - What the renderer calls
 
+    /// Logs an error in drawing a page.
     static func pageError(_ message: @autoclosure () -> String) {
         write(.page, .error, message)
     }
 
+    /// Logs a debug line about drawing a page.
     static func pageDebug(_ message: @autoclosure () -> String) {
         write(.page, .debug, message)
     }
 
+    /// Logs an error about a template or font.
     static func templateError(_ message: @autoclosure () -> String) {
         write(.template, .error, message)
     }
@@ -84,8 +91,10 @@ public enum RMRenderLog {
     /// what makes a line on a per-page path free.
     private static func write(_ channel: Channel, _ level: Level, _ message: () -> String) {
         guard let sink = installed.withLock({ $0 }) else { return }
+
         sink(channel, level, message())
     }
 
+    /// The sink the host installed, or `nil` for silence.
     private static let installed = Mutex<Sink?>(nil)
 }

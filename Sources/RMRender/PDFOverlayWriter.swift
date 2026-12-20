@@ -13,6 +13,7 @@ import Foundation
 /// with a key or two changed. Strings pass through as the bytes they came in
 /// as — see `PDFObject.string`.
 enum PDFWriter {
+    /// The bytes of `object` as a PDF writes it.
     static func bytes(of object: PDFObject) -> Data {
         var out = Data()
         append(object, to: &out)
@@ -29,9 +30,12 @@ enum PDFWriter {
         let capacity = data.count + data.count / 100 + 64
         var encoded = [UInt8](repeating: 0, count: capacity)
         let written = data.withUnsafeBytes { source -> Int in
+
             guard let base = source.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return 0 }
+
             return compression_encode_buffer(&encoded, capacity, base, data.count, nil, COMPRESSION_ZLIB)
         }
+
         if written > 0 {
             out.append(contentsOf: encoded[0..<written])
         } else {
@@ -40,6 +44,7 @@ enum PDFWriter {
             // holds 65535 bytes at most, so the input is cut to fit.
             let blockSize = 65535
             var start = 0
+
             repeat {
                 let end = min(start + blockSize, data.count)
                 let length = UInt16(end - start)
@@ -50,18 +55,23 @@ enum PDFWriter {
                 start = end
             } while start < data.count
         }
+
         // Reduced every 5552 bytes rather than every byte: the most that
         // can be summed before `b` would overflow 32 bits. Every page of an
         // overlay passes through here, so the per-byte division showed.
-        var a: UInt32 = 1, b: UInt32 = 0
+        var a: UInt32 = 1
+        var b: UInt32 = 0
         data.withUnsafeBytes { buffer in
             var start = 0
+
             while start < buffer.count {
                 let end = min(start + 5552, buffer.count)
+
                 for byte in buffer[start..<end] {
                     a += UInt32(byte)
                     b += a
                 }
+
                 a %= 65521
                 b %= 65521
                 start = end
@@ -73,6 +83,7 @@ enum PDFWriter {
         return out
     }
 
+    /// Appends `object` to `out` as a PDF writes it.
     static func append(_ object: PDFObject, to out: inout Data) {
         switch object {
         case .null:
@@ -89,10 +100,12 @@ enum PDFWriter {
             out.append(contentsOf: Array(("/" + escaped(name)).utf8))
         case .array(let items):
             out.append(UInt8(ascii: "["))
+
             for item in items {
                 append(item, to: &out)
                 out.append(UInt8(ascii: " "))
             }
+
             out.append(UInt8(ascii: "]"))
         case .dictionary(let entries):
             appendDictionary(entries, to: &out)
@@ -106,8 +119,10 @@ enum PDFWriter {
         }
     }
 
+    /// Appends `entries` as a dictionary, in key order.
     private static func appendDictionary(_ entries: [String: PDFObject], to out: inout Data) {
         out.append(contentsOf: Array("<<".utf8))
+
         // Sorted so that the same input gives the same bytes: a render that
         // changes for no reason invalidates every copy already downloaded.
         for key in entries.keys.sorted() {
@@ -115,6 +130,7 @@ enum PDFWriter {
             append(entries[key] ?? .null, to: &out)
             out.append(UInt8(ascii: " "))
         }
+
         out.append(contentsOf: Array(">>".utf8))
     }
 
@@ -126,6 +142,7 @@ enum PDFWriter {
     /// written as its UTF-8.
     private static func escaped(_ name: String) -> String {
         var bytes: [UInt8] = []
+
         for scalar in name.unicodeScalars {
             if scalar.value < 256 {
                 bytes.append(UInt8(scalar.value))
@@ -133,11 +150,14 @@ enum PDFWriter {
                 bytes.append(contentsOf: Array(String(scalar).utf8))
             }
         }
+
         var out = ""
+
         for byte in bytes {
             let allowed = byte > 0x20 && byte < 0x7F && !Array("()<>[]{}/%#".utf8).contains(byte)
             out += allowed ? String(UnicodeScalar(byte)) : String(format: "#%02x", byte)
         }
+
         return out
     }
 
@@ -152,7 +172,9 @@ enum PDFWriter {
     /// from it (`fixedPoint`), and the rest goes to the formatter as before.
     static func number(_ value: Double, places: Int = 4) -> String {
         guard value.isFinite else { return "0" }
+
         if value == value.rounded(), abs(value) < 1e15 { return "\(Int(value))" }
+
         return fixedPoint(value, places: places) ?? formatted(value, places: places)
     }
 
@@ -166,8 +188,11 @@ enum PDFWriter {
     /// two disagree on it — `…5677` from the C library, `…5678` here.
     static func formatted(_ value: Double, places: Int) -> String {
         var text = String(format: "%.*f", locale: Locale(identifier: "en_US_POSIX"), places, value)
+
         while text.hasSuffix("0") { text.removeLast() }
+
         if text.hasSuffix(".") { text.removeLast() }
+
         return text
     }
 
@@ -197,49 +222,65 @@ enum PDFWriter {
         // the integer's own zeros there ("20" comes out "2"), and that is its
         // text to keep, not this function's to imitate.
         guard places >= 1, places < decimalPowers.count else { return nil }
+
         let bits = value.bitPattern
         let biased = Int((bits >> 52) & 0x7FF)
+
         // From 2^52 up a double is a whole number of sixteen digits or more.
         guard biased < 1075 else { return nil }
+
         let fraction = bits & ((1 << 52) - 1)
         let significand = UInt128(biased == 0 ? fraction : fraction | (1 << 52))
         let shift = 1075 - max(biased, 1)
+
         // So small that nothing of it is left at any number of places, and
         // whether `-0` or `0` comes out of that is the formatter's to say.
         guard shift < 113 else { return nil }
+
         let scale = decimalPowers[places]
         // Below 2^113: the significand is under 2^53 and the scale under 2^60.
         let product = significand * scale
         var scaled = product >> shift
         let remainder = product & ((1 << shift) - 1)
         let half = UInt128(1) << (shift - 1)
+
         // Thirteen digits at most, so that a decimal of fourteen significant
         // digits still reaches past the last of them.
         guard scaled < decimalPowers[13] else { return nil }
+
         var length = 1
+
         while scaled >= decimalPowers[length] { length += 1 }
+
         // How far from the half the value has to stand: a unit in the last
         // place of the double — `scale`, here — and the most a decimal of
         // fourteen significant digits can stand from the value, in the units
         // of the shift.
         let approximation = (UInt128(1) << shift) / decimalPowers[14 - length]
         let fromHalf = remainder > half ? remainder - half : half - remainder
+
         guard fromHalf > scale + approximation else { return nil }
+
         if remainder > half { scaled += 1 }
 
         // Under 10^13, so an ordinary integer from here on.
-        let narrow = UInt64(scaled), narrowScale = UInt64(scale)
+        let narrow = UInt64(scaled)
+        let narrowScale = UInt64(scale)
         var text = value.sign == .minus ? "-" : ""
         text += String(narrow / narrowScale)
         var decimals = narrow % narrowScale
+
         guard decimals != 0 else { return text }
+
         // The decimals with their leading zeros and without their trailing
         // ones: "0.0500" is "0.05".
         var digits = places
+
         while decimals.isMultiple(of: 10) {
             decimals /= 10
             digits -= 1
         }
+
         let written = String(decimals)
         text += "."
         text += String(repeating: "0", count: digits - written.count)
@@ -271,8 +312,10 @@ public struct PDFOverlayWriter: Sendable {
         public let name: String
         /// The PDF blend mode, or `nil` for the ordinary one.
         public let blendMode: String?
+        /// The opacity, from 0 to 1.
         public let alpha: Double
 
+        /// Creates a state called `name` with `blendMode` and `alpha`.
         public init(name: String, blendMode: String?, alpha: Double) {
             self.name = name
             self.blendMode = blendMode
@@ -289,10 +332,14 @@ public struct PDFOverlayWriter: Sendable {
     public struct ImageMask: Sendable, Hashable {
         /// The name the content stream says, without the slash.
         public let name: String
+        /// The width in pixels.
         public let width: Int
+        /// The height in pixels.
         public let height: Int
+        /// The bits, one a pixel, rows padded to a byte.
         public let bits: Data
 
+        /// Creates a stencil called `name` from `bits`, `width` by `height` pixels.
         public init(name: String, width: Int, height: Int, bits: Data) {
             self.name = name
             self.width = width
@@ -304,7 +351,9 @@ public struct PDFOverlayWriter: Sendable {
     /// What a graphics state says, without the name it is said by: the key
     /// one object is shared under, whatever each page happens to call it.
     private struct StateAppearance: Hashable {
+        /// The PDF blend mode, or `nil` for the ordinary one.
         let blendMode: String?
+        /// The opacity, from 0 to 1.
         let alpha: Double
     }
 
@@ -331,6 +380,7 @@ public struct PDFOverlayWriter: Sendable {
         /// The page's written ink, imported as the `InkForm.name` Form.
         let ink: InkForm?
 
+        /// Creates an overlay of a page's marks, with no separate ink.
         public init(
             pageIndex: Int,
             content: Data,
@@ -345,6 +395,7 @@ public struct PDFOverlayWriter: Sendable {
             )
         }
 
+        /// Creates an overlay of a page's marks and, where there is one, the ink written apart.
         init(
             pageIndex: Int,
             content: Data,
@@ -378,6 +429,7 @@ public struct PDFOverlayWriter: Sendable {
         case rotatedPage(Int)
     }
 
+    /// Creates a writer.
     public init() {}
 
     /// Copy the original and append the marks to the copy.
@@ -413,11 +465,13 @@ public struct PDFOverlayWriter: Sendable {
             pageIndices: overlays.map(\.pageIndex),
             to: output
         ) { _ in
+
             // Asked for once per index and in their order, so the list
             // cannot run out before the indices do.
             guard let overlay = remaining.next() else {
                 throw PDFReadError.malformed("fewer overlays than pages")
             }
+
             return overlay
         }
     }
@@ -448,10 +502,12 @@ public struct PDFOverlayWriter: Sendable {
         let revision = try Revision(
             writer: self, file: file, pages: pages, original: original, pageIndices: pageIndices, output: output
         )
+
         do {
             for pageIndex in pageIndices {
                 try revision.append(try make(pageIndex))
             }
+
             try revision.finish()
         } catch {
             revision.abandon()
@@ -517,17 +573,21 @@ public struct PDFOverlayWriter: Sendable {
             writer: self, file: file, pages: pages, original: original, pageIndices: units.flatMap { $0 },
             output: output
         )
+
         do {
             try await RenderWork.boundedConcurrentForEach(
                 units, limit: limit, heavy: units.map { $0.count > 1 }, heavyLimit: runLimit
             ) { unit in
                 let batch = try await make(unit)
+
                 guard batch.overlays.count == unit.count else {
                     batch.discard()
                     throw PDFReadError.malformed("\(batch.overlays.count) overlays for a run of \(unit.count) pages")
                 }
+
                 return try prepare(batch)
             } consume: { _, prepared in
+
                 for page in prepared { try revision.append(page) }
             }
             try revision.finish()
@@ -540,6 +600,7 @@ public struct PDFOverlayWriter: Sendable {
     /// The overlays of a run of pages, and the PDF whose pages are the
     /// native drawings of some of them.
     struct OverlayBatch: Sendable {
+        /// The overlays of the run.
         let overlays: [Overlay]
         /// For each overlay, the page of `drawing` that is its native Form,
         /// counting from nought; `nil` for an overlay with none, or with its
@@ -549,6 +610,7 @@ public struct PDFOverlayWriter: Sendable {
         /// by `discard`.
         let drawing: URL?
 
+        /// Creates a batch of `overlays`, with their native drawing pages and the file that holds them, if any.
         init(overlays: [Overlay], drawingPages: [Int?]? = nil, drawing: URL? = nil) {
             self.overlays = overlays
             self.drawingPages = drawingPages ?? overlays.map { _ in nil }
@@ -575,24 +637,38 @@ public struct PDFOverlayWriter: Sendable {
     /// that and the offsets, whatever the length of the book. Not `Sendable`:
     /// one task writes one update.
     final class Revision {
+        /// The writer whose settings apply.
         private let writer: PDFOverlayWriter
+        /// The original file.
         private let file: PDFFile
+        /// The original's pages.
         private let pages: [PDFFile.Page]
+        /// The pages that carry an overlay, in the order they are written.
         private let pageIndices: [Int]
+        /// Where the finished file goes.
         private let output: URL
+        /// The file the update is written to before it is moved to `output`.
         private let temporary: URL
+        /// The handle of `temporary`.
         private let handle: FileHandle
         /// How many of `pageIndices` have been written.
         private var written = 0
         /// Bytes already in the file, and those made but not yet written to
         /// it: an object's offset is their sum at the moment it begins.
         private var flushed: Int
+        /// Objects made and not yet written.
         private var pending = Data()
+        /// The offset of each object the update adds or replaces.
         private var newOffsets: [Int: Int] = [:]
+        /// The generation of each of those objects.
         private var newGenerations: [Int: Int] = [:]
+        /// The number the next new object takes.
         private var nextNumber: Int
+        /// The number of the stream that saves the graphics state (`q`) before the page's own content.
         private var openState = 0
+        /// The number of the stream that restores the graphics state (`Q`) after the page's own content.
         private var closeState = 0
+        /// The object of each graphics state, by what it says.
         private var stateObjects: [StateAppearance: Int] = [:]
         /// The native drawings' objects already in the update, by what
         /// they say (`PreparedPage.Native.fingerprints`): the number each
@@ -611,20 +687,24 @@ public struct PDFOverlayWriter: Sendable {
             output: URL
         ) throws {
             let root = try file.resolve(file.trailer["Root"]).dictionaryValue
+
             guard root?["Perms"] == nil else {
                 throw RenderError.unsupportedFormat("a certified PDF (/Perms) takes no incremental update")
             }
+
             for pageIndex in pageIndices {
                 guard pageIndex >= 0, pageIndex < pages.count else {
                     throw OverlayError.noSuchPage(pageIndex)
                 }
             }
+
             // `/Size` is the file's own word, and a word past any object number
             // the format can write is refused rather than counted on from: every
             // object this update adds is one more than the last, and one more
             // than `Int.max` is a trap. The offsets are bounded where they are
             // read (`PDFFile.objectNumberLimit`).
             let size = file.trailer["Size"]?.intValue ?? 1
+
             guard size <= PDFFile.objectNumberLimit else {
                 throw PDFReadError.malformed("a trailer /Size of \(size)")
             }
@@ -632,6 +712,7 @@ public struct PDFOverlayWriter: Sendable {
             let temporary = output.deletingLastPathComponent()
                 .appendingPathComponent(".rmrender-\(UUID().uuidString).pdf")
             let handle: FileHandle
+
             do {
                 // File to file, never through memory: `copyItem` is
                 // `copyfile(3)`, a clone on APFS and a copy in chunks
@@ -644,6 +725,7 @@ public struct PDFOverlayWriter: Sendable {
                 try? FileManager.default.removeItem(at: temporary)
                 throw error
             }
+
             do {
                 // Every offset written below counts from the end of the file
                 // that was read. A copy of another length — the original
@@ -657,6 +739,7 @@ public struct PDFOverlayWriter: Sendable {
                 try? FileManager.default.removeItem(at: temporary)
                 throw error
             }
+
             self.writer = writer
             self.file = file
             self.pages = pages
@@ -673,6 +756,7 @@ public struct PDFOverlayWriter: Sendable {
             if file.bytes.last != 0x0A {
                 pending.append(0x0A)
             }
+
             // The wrapper. A page's own content may leave the graphics state
             // changed — a stray `cm`, an unbalanced `q` — and our marks would
             // inherit it. A `q` before and a `Q` after cost two tiny objects and
@@ -681,18 +765,24 @@ public struct PDFOverlayWriter: Sendable {
             closeState = emit(writer.stream("Q\n"))
         }
 
+        /// The offset the next byte will have in the file.
         private func position() -> Int { flushed + pending.count }
 
+        /// Writes the pending bytes to the file.
         private func flush() throws {
             guard !pending.isEmpty else { return }
+
             try handle.write(contentsOf: pending)
             flushed += pending.count
             pending.removeAll(keepingCapacity: true)
         }
 
+        /// Writes `object` under `number`, or under the next new one, and returns the number.
         private func emit(_ object: PDFObject, number: Int? = nil) -> Int {
             let assigned = number ?? nextNumber
+
             if number == nil { nextNumber += 1 }
+
             newOffsets[assigned] = position()
             let generation = number.flatMap { file.generations[$0] } ?? 0
             newGenerations[assigned] = generation
@@ -713,9 +803,13 @@ public struct PDFOverlayWriter: Sendable {
         /// stencils already are.
         private func stateObject(for state: GraphicsState) -> Int {
             let appearance = StateAppearance(blendMode: state.blendMode, alpha: state.alpha)
+
             if let number = stateObjects[appearance] { return number }
+
             var dictionary: [String: PDFObject] = ["Type": .name("ExtGState")]
+
             if let mode = state.blendMode { dictionary["BM"] = .name(mode) }
+
             dictionary["ca"] = .real(state.alpha)
             dictionary["CA"] = .real(state.alpha)
             let number = emit(.dictionary(dictionary))
@@ -747,19 +841,24 @@ public struct PDFOverlayWriter: Sendable {
         private func emit(native: PreparedPage.Native) -> Int {
             var numbers = [Int](repeating: 0, count: native.objects.count)
             var fresh = [Bool](repeating: false, count: native.objects.count)
+
             for (local, fingerprint) in native.fingerprints.enumerated() {
                 if let fingerprint, let number = sharedObjects[fingerprint] {
                     numbers[local] = number
                     continue
                 }
+
                 numbers[local] = nextNumber
                 nextNumber += 1
                 fresh[local] = true
+
                 if let fingerprint { sharedObjects[fingerprint] = numbers[local] }
             }
+
             for object in native.objects where fresh[object.number] {
                 _ = emit(PDFOverlayWriter.renumbered(object.object, to: numbers), number: numbers[object.number])
             }
+
             return emit(PDFOverlayWriter.renumbered(native.form, to: numbers))
         }
 
@@ -774,10 +873,14 @@ public struct PDFOverlayWriter: Sendable {
             guard written < pageIndices.count else {
                 throw PDFReadError.malformed("an overlay for page \(prepared.pageIndex) past the pages asked for")
             }
+
             let pageIndex = pageIndices[written]
+
             guard prepared.pageIndex == pageIndex else {
-                throw PDFReadError.malformed("an overlay for page \(prepared.pageIndex) where \(pageIndex) was asked for")
+                throw PDFReadError.malformed(
+                    "an overlay for page \(prepared.pageIndex) where \(pageIndex) was asked for")
             }
+
             written += 1
             let page = pages[pageIndex]
 
@@ -785,6 +888,7 @@ public struct PDFOverlayWriter: Sendable {
             // pages may both say `/RMGs0` and mean different things by it;
             // each gets the object for what it meant.
             var states: [String: PDFObject] = [:]
+
             for state in prepared.states {
                 states[state.name] = .reference(number: stateObject(for: state), generation: 0)
             }
@@ -794,16 +898,19 @@ public struct PDFOverlayWriter: Sendable {
             // names them; two pages may both say `/RMIm0` and mean their
             // own.
             var stencils: [String: PDFObject] = [:]
+
             for stencil in prepared.stencils {
                 stencils[stencil.name] = .reference(number: emit(stencil.object), generation: 0)
             }
 
             var dictionary = page.dictionary
+
             if let box = prepared.box {
                 // Written onto the page itself even where the original left
                 // the box to the page tree to say: a value inherited from the
                 // parent would go on applying to every other page too.
                 dictionary["MediaBox"] = writer.rectangle(box)
+
                 // The crop box is what a reader actually shows, and a page
                 // that declares none takes the media box. Leaving an old one
                 // behind would crop the marks back off. An intentional crop smaller
@@ -813,11 +920,13 @@ public struct PDFOverlayWriter: Sendable {
                 } else {
                     dictionary["CropBox"] = writer.rectangle(box)
                 }
+
                 // The sheet's original extent, kept the way the tablet's own
                 // export keeps it: once the media box has grown, nothing else
                 // in the file says which part of it is the imported page.
                 if let sheet = page.mediaBox { dictionary["ArtBox"] = writer.rectangle(sheet) }
             }
+
             // Scope overlay names inside a Form: the source may already use
             // any of the names emitted by MarkContentStream or a public caller.
             var resources = try file.resolve(page.resources).dictionaryValue ?? [:]
@@ -826,10 +935,12 @@ public struct PDFOverlayWriter: Sendable {
             var scopedObjects = try file.resolve(resources["XObject"]).dictionaryValue ?? [:]
             scopedStates.merge(states) { _, added in added }
             scopedObjects.merge(stencils) { _, added in added }
+
             if let native = prepared.native {
                 let form = emit(native: native)
                 scopedObjects["RMNative"] = .reference(number: form, generation: 0)
             }
+
             if let ink = prepared.ink {
                 let form = emit(native: ink)
                 scopedObjects[InkForm.name] = .reference(number: form, generation: 0)
@@ -837,15 +948,19 @@ public struct PDFOverlayWriter: Sendable {
 
             scoped["ExtGState"] = .dictionary(scopedStates)
             scoped["XObject"] = .dictionary(scopedObjects)
-            let form = emit(writer.stream([
-                "Type": .name("XObject"), "Subtype": .name("Form"),
-                "BBox": writer.rectangle(prepared.box ?? page.mediaBox ?? .zero),
-                "Resources": .dictionary(scoped),
-                "Filter": .name("FlateDecode"),
-            ], prepared.content))
+            let form = emit(
+                writer.stream(
+                    [
+                        "Type": .name("XObject"), "Subtype": .name("Form"),
+                        "BBox": writer.rectangle(prepared.box ?? page.mediaBox ?? .zero),
+                        "Resources": .dictionary(scoped),
+                        "Filter": .name("FlateDecode"),
+                    ], prepared.content))
             var objects = try file.resolve(resources["XObject"]).dictionaryValue ?? [:]
             var name = "RMOverlay"
+
             while objects[name] != nil { name += "_" }
+
             objects[name] = .reference(number: form, generation: 0)
             resources["XObject"] = .dictionary(objects)
             let marks = emit(writer.stream("q /\(name) Do Q\n"))
@@ -861,6 +976,7 @@ public struct PDFOverlayWriter: Sendable {
             // The same object number: an incremental update replaces a page by
             // writing it again, and the newest cross-reference wins.
             _ = emit(.dictionary(dictionary), number: page.number)
+
             if pending.count >= 1 << 20 { try flush() }
         }
 
@@ -870,7 +986,9 @@ public struct PDFOverlayWriter: Sendable {
             guard written == pageIndices.count else {
                 throw PDFReadError.malformed("fewer overlays than pages")
             }
+
             let crossReference = position()
+
             if file.usesCrossReferenceStreams {
                 let number = nextNumber
                 nextNumber += 1
@@ -879,26 +997,37 @@ public struct PDFOverlayWriter: Sendable {
                 let sorted = newOffsets.keys.sorted()
                 var index: [PDFObject] = []
                 var rows = Data()
+
                 for id in sorted {
                     index += [.integer(id), .integer(1)]
                     rows.append(1)
                     let offset = UInt64(newOffsets[id] ?? 0)
-                    for shift in stride(from: 56, through: 0, by: -8) { rows.append(UInt8(truncatingIfNeeded: offset >> shift)) }
+
+                    for shift in stride(from: 56, through: 0, by: -8) {
+                        rows.append(UInt8(truncatingIfNeeded: offset >> shift))
+                    }
+
                     let generation = newGenerations[id] ?? 0
                     rows.append(UInt8(truncatingIfNeeded: generation >> 8))
                     rows.append(UInt8(truncatingIfNeeded: generation))
                 }
+
                 var dictionary: [String: PDFObject] = [
                     "Type": .name("XRef"), "Size": .integer(nextNumber), "Prev": .integer(file.lastCrossReference),
                     "W": .array([.integer(1), .integer(8), .integer(2)]), "Index": .array(index),
                 ]
+
                 for key in ["Root", "Info", "ID"] { dictionary[key] = file.trailer[key] }
+
                 if file.trailer["XRefStm"] != nil { dictionary.removeValue(forKey: "Prev") }
+
                 _ = emit(writer.stream(dictionary, rows), number: number)
+
                 if file.trailer["XRefStm"] != nil {
                     let tableOffset = position()
                     pending.append(writer.crossReferenceTable(newOffsets, generations: newGenerations))
-                    pending.append(writer.trailer(of: file, size: nextNumber, crossReference: tableOffset, hybrid: crossReference))
+                    pending.append(
+                        writer.trailer(of: file, size: nextNumber, crossReference: tableOffset, hybrid: crossReference))
                 } else {
                     pending.append(Data("startxref\n\(crossReference)\n%%EOF\n".utf8))
                 }
@@ -906,8 +1035,10 @@ public struct PDFOverlayWriter: Sendable {
                 pending.append(writer.crossReferenceTable(newOffsets, generations: newGenerations))
                 pending.append(writer.trailer(of: file, size: nextNumber, crossReference: crossReference))
             }
+
             try flush()
             try handle.close()
+
             // POSIX rename replaces an existing destination atomically on its volume.
             guard rename(temporary.path, output.path) == 0 else {
                 try? FileManager.default.removeItem(at: temporary)
@@ -940,7 +1071,9 @@ public struct PDFOverlayWriter: Sendable {
         /// the reading reached them and referring to one another by those
         /// numbers; `form` is the Form that draws them.
         struct Native: Sendable {
+            /// The objects of the drawing, with their numbers.
             let objects: [(number: Int, object: PDFObject)]
+            /// The Form that draws the objects.
             let form: PDFObject
             /// What each object says, by its number: see `fingerprint`.
             /// Worked out here, beside the reading, so that the update is
@@ -948,11 +1081,15 @@ public struct PDFOverlayWriter: Sendable {
             let fingerprints: [SHA256.Digest?]
         }
 
+        /// The index of the page in the original.
         let pageIndex: Int
+        /// The graphics states the content names.
         let states: [GraphicsState]
         /// The stencil image objects, by the names the content says them.
         let stencils: [(name: String, object: PDFObject)]
+        /// The box the page is widened to, or `nil` to leave it.
         let box: CGRect?
+        /// The native drawing, or `nil` where the page has none.
         let native: Native?
         /// The page's written ink as a Form and the objects it names, made
         /// as a native drawing's are and shared the same way (`inkForm`).
@@ -975,17 +1112,22 @@ public struct PDFOverlayWriter: Sendable {
     /// update writes them once.
     func prepare(_ batch: OverlayBatch) throws -> [PreparedPage] {
         defer { batch.discard() }
+
         let drawing = try batch.drawing.map { try PDFFile(url: $0) }
         let drawn = try drawing?.pages() ?? []
         return try zip(batch.overlays, batch.drawingPages).map { overlay, page in
+
             guard let page else { return try prepare(overlay) }
+
             guard let drawing, drawn.indices.contains(page) else {
                 throw PDFReadError.malformed("overlay PDF has no page \(page)")
             }
+
             return try prepare(overlay, native: try native(page: drawn[page], of: drawing))
         }
     }
 
+    /// Makes `overlay` ready to write, with its deflated streams, and `native` as its drawing.
     private func prepare(_ overlay: Overlay, native: PreparedPage.Native?) throws -> PreparedPage {
         let stencils = overlay.images.map { image in
             (
@@ -1035,32 +1177,45 @@ public struct PDFOverlayWriter: Sendable {
             return objects.count - 1
         }
         var resources: [String: PDFObject] = [:]
+
         if form.ink.usesColorSpace {
             guard let profile = InkForm.deflatedProfile else { throw RenderError.pdfContextUnavailable }
-            let icc = add(stream(
-                ["N": .integer(3), "Alternate": .name("DeviceRGB"), "Filter": .name("FlateDecode")], profile
-            ))
+
+            let icc = add(
+                stream(
+                    ["N": .integer(3), "Alternate": .name("DeviceRGB"), "Filter": .name("FlateDecode")], profile
+                ))
             let space = add(.array([.name("ICCBased"), reference(icc)]))
             resources["ColorSpace"] = .dictionary([InkStream.colorSpaceName: reference(space)])
         }
+
         var states: [String: PDFObject] = [:]
+
         for (index, entries) in form.ink.states.enumerated() {
             var dictionary: [String: PDFObject] = ["Type": .name("ExtGState")]
             // `/ca 0.5`, `/BM /Darken`: a key and its value, as `InkStream`
             // says them.
             let tokens = entries.split(separator: " ")
+
             for pair in stride(from: 0, to: tokens.count - 1, by: 2) where tokens[pair].hasPrefix("/") {
                 let value = tokens[pair + 1]
+
                 guard value.hasPrefix("/") || Double(value) != nil else {
                     throw PDFReadError.malformed("an ink state of \(entries)")
                 }
-                dictionary[String(tokens[pair].dropFirst())] = value.hasPrefix("/")
+
+                dictionary[String(tokens[pair].dropFirst())] =
+                    value.hasPrefix("/")
                     ? .name(String(value.dropFirst())) : .real(Double(value) ?? 0)
             }
+
             states["\(InkStream.statePrefix)\(index)"] = reference(add(.dictionary(dictionary)))
         }
+
         if !states.isEmpty { resources["ExtGState"] = .dictionary(states) }
+
         var masks: [String: PDFObject] = [:]
+
         for (index, (mask, size)) in zip(form.ink.masks, form.sizes).enumerated() {
             let image = stream(
                 [
@@ -1072,17 +1227,22 @@ public struct PDFOverlayWriter: Sendable {
             )
             masks["\(InkStream.maskPrefix)\(index)"] = reference(add(image))
         }
+
         // The transparency groups after all they name, each a Form of its
         // own blending in the space CoreGraphics' layers blend in.
         var objectNames = masks
+
         if !form.ink.groups.isEmpty {
             guard let profile = InkForm.deflatedGroupProfile else { throw RenderError.pdfContextUnavailable }
-            let icc = add(stream(
-                ["N": .integer(3), "Alternate": .name("DeviceRGB"), "Filter": .name("FlateDecode")], profile
-            ))
+
+            let icc = add(
+                stream(
+                    ["N": .integer(3), "Alternate": .name("DeviceRGB"), "Filter": .name("FlateDecode")], profile
+                ))
             let space = reference(add(.array([.name("ICCBased"), reference(icc)])))
             let named = (resources["ColorSpace"]?.dictionaryValue ?? [:]).merging(states) { first, _ in first }
                 .merging(masks) { first, _ in first }
+
             for (index, group) in form.ink.groups.enumerated() {
                 let operators = group.content.reduce(into: Data()) { $0.append($1) }
                 let dictionary = PreparedInk.groupDictionary(group, length: operators.count, space: space) {
@@ -1091,7 +1251,9 @@ public struct PDFOverlayWriter: Sendable {
                 objectNames["\(InkStream.groupPrefix)\(index)"] = reference(add(stream(dictionary, operators)))
             }
         }
+
         if !objectNames.isEmpty { resources["XObject"] = .dictionary(objectNames) }
+
         let content = stream(
             [
                 "Type": .name("XObject"), "Subtype": .name("Form"), "BBox": rectangle(form.box),
@@ -1100,9 +1262,11 @@ public struct PDFOverlayWriter: Sendable {
             form.ink.content.reduce(into: Data()) { $0.append($1) }
         )
         var fingerprints = [SHA256.Digest?](repeating: nil, count: objects.count)
+
         for object in objects {
             fingerprints[object.number] = Self.fingerprint(object.object, known: fingerprints)
         }
+
         return PreparedPage.Native(objects: objects, form: content, fingerprints: fingerprints)
     }
 
@@ -1119,9 +1283,11 @@ public struct PDFOverlayWriter: Sendable {
     func native(_ pdf: Data) throws -> PreparedPage.Native {
         let source = try PDFFile(bytes: pdf)
         let imported = try source.pages()
+
         guard imported.count == 1, let first = imported.first else {
             throw PDFReadError.malformed("overlay PDF must have one page")
         }
+
         return try native(page: first, of: source)
     }
 
@@ -1132,12 +1298,15 @@ public struct PDFOverlayWriter: Sendable {
         var objects: [(number: Int, object: PDFObject)] = []
         func copy(_ value: PDFObject, depth: Int = 0) throws -> PDFObject {
             guard depth < 128 else { throw PDFReadError.malformed("overlay resource depth") }
+
             switch value {
             case .reference(let number, let generation):
                 guard source.generations[number] == generation else {
                     throw PDFReadError.malformed("overlay resource generation")
                 }
+
                 if let assigned = mapped[number] { return .reference(number: assigned, generation: 0) }
+
                 let assigned = mapped.count
                 mapped[number] = assigned
                 let cloned = try copy(source.object(number), depth: depth + 1)
@@ -1153,9 +1322,11 @@ public struct PDFOverlayWriter: Sendable {
         }
         func copy(entries: [String: PDFObject], depth: Int) throws -> [String: PDFObject] {
             var copied: [String: PDFObject] = [:]
+
             for key in entries.keys.sorted() {
                 copied[key] = try copy(entries[key] ?? .null, depth: depth + 1)
             }
+
             return copied
         }
         // Decoded and deflated again, not taken as it stands: CoreGraphics
@@ -1167,29 +1338,35 @@ public struct PDFOverlayWriter: Sendable {
         var content = Data()
         func appendContent(_ value: PDFObject?, depth: Int = 0) throws {
             guard depth < 128 else { throw PDFReadError.malformed("overlay content depth") }
+
             let resolved = try source.resolve(value)
+
             if case .array(let values) = resolved {
                 for value in values { try appendContent(value, depth: depth + 1) }
             } else if case .stream(let dictionary, let bytes) = resolved {
                 content.append(try source.decode(dictionary, bytes))
                 content.append(10)
-            } else if case .null = resolved { } else {
+            } else if case .null = resolved {
+            } else {
                 throw PDFReadError.malformed("overlay content is not a stream")
             }
         }
         try appendContent(first.dictionary["Contents"])
-        let form = stream([
-            "Type": .name("XObject"), "Subtype": .name("Form"),
-            "BBox": rectangle(first.mediaBox ?? .zero),
-            "Resources": try copy(source.resolve(first.resources)),
-            "Filter": .name("FlateDecode"),
-        ], PDFWriter.flate(content))
+        let form = stream(
+            [
+                "Type": .name("XObject"), "Subtype": .name("Form"),
+                "BBox": rectangle(first.mediaBox ?? .zero),
+                "Resources": try copy(source.resolve(first.resources)),
+                "Filter": .name("FlateDecode"),
+            ], PDFWriter.flate(content))
         // In the order they are listed: an object comes after everything it
         // refers to, so what it refers to has its fingerprint already.
         var fingerprints = [SHA256.Digest?](repeating: nil, count: objects.count)
+
         for object in objects {
             fingerprints[object.number] = Self.fingerprint(object.object, known: fingerprints)
         }
+
         return PreparedPage.Native(objects: objects, form: form, fingerprints: fingerprints)
     }
 
@@ -1218,6 +1395,7 @@ public struct PDFOverlayWriter: Sendable {
                     unshareable = true
                     return .null
                 }
+
                 // An `R` and the digest's 32 bytes: no string, name, number
                 // or keyword the writer makes begins with an `R`, and the
                 // digest is always as long, so this reads as nothing else.
@@ -1236,18 +1414,24 @@ public struct PDFOverlayWriter: Sendable {
             }
         }
         var hasher = SHA256()
+
         if case .stream(let dictionary, let data) = object {
             let text = PDFWriter.bytes(of: resolved(.dictionary(dictionary)))
+
             guard !unshareable else { return nil }
+
             // The bytes hashed as they are, not copied in after the text: a
             // picture's stream is megabytes.
             hasher.update(data: Data("S".utf8) + text)
             hasher.update(data: data)
         } else {
             let text = PDFWriter.bytes(of: resolved(object))
+
             guard !unshareable else { return nil }
+
             hasher.update(data: Data("O".utf8) + text)
         }
+
         return hasher.finalize()
     }
 
@@ -1279,6 +1463,7 @@ public struct PDFOverlayWriter: Sendable {
         stream(Data(text.utf8))
     }
 
+    /// A stream object of `data`, with its length set.
     private func stream(_ data: Data) -> PDFObject {
         .stream(dictionary: ["Length": .integer(data.count)], data: data)
     }
@@ -1299,12 +1484,17 @@ public struct PDFOverlayWriter: Sendable {
     /// nothing is copied here.
     private func contentsList(of object: PDFObject?, in file: PDFFile) throws -> [PDFObject] {
         guard let object else { return [] }
+
         if case .null = try file.resolve(object) { return [] }
+
         if case .array(let items) = object { return items }
+
         if case .reference = object,
-           case .array(let items) = try file.resolve(object) {
+            case .array(let items) = try file.resolve(object)
+        {
             return items
         }
+
         return [object]
     }
 
@@ -1317,14 +1507,18 @@ public struct PDFOverlayWriter: Sendable {
         let numbers = offsets.keys.sorted()
         out.reserveCapacity(out.count + numbers.count * 20)
         var start = 0
+
         while start < numbers.count {
             var end = start + 1
+
             while end < numbers.count, numbers[end] == numbers[end - 1] + 1 {
                 end += 1
             }
+
             let run = numbers[start..<end]
             start = end
             out.append(contentsOf: "\(run[run.startIndex]) \(run.count)\n".utf8)
+
             for number in run {
                 // Twenty bytes a row, exactly: offset, generation, kind.
                 // Padded here rather than by `String(format:)`, which read
@@ -1335,6 +1529,7 @@ public struct PDFOverlayWriter: Sendable {
                 out.append(contentsOf: " n \n".utf8)
             }
         }
+
         return Data(out)
     }
 
@@ -1342,18 +1537,25 @@ public struct PDFOverlayWriter: Sendable {
     /// sign: what `%0*ld` writes.
     static func appendPadded(_ value: Int, width: Int, to out: inout [UInt8]) {
         let digits = String(value.magnitude).utf8
+
         if value < 0 { out.append(UInt8(ascii: "-")) }
+
         let zeros = width - digits.count - (value < 0 ? 1 : 0)
+
         if zeros > 0 { out.append(contentsOf: repeatElement(UInt8(ascii: "0"), count: zeros)) }
+
         out.append(contentsOf: digits)
     }
 
+    /// The trailer of the update, naming the previous section and, for a hybrid file, its stream.
     private func trailer(of file: PDFFile, size: Int, crossReference: Int, hybrid: Int? = nil) -> Data {
         var entries: [String: PDFObject] = [
             "Size": .integer(size),
             "Prev": .integer(file.lastCrossReference),
         ]
+
         if let hybrid { entries["XRefStm"] = .integer(hybrid) }
+
         // What identifies the document is carried over as it stands: /Root
         // says which catalogue to read, /Info and /ID are what the file says
         // about itself, and rewriting either would be a change we did not mean
@@ -1361,6 +1563,7 @@ public struct PDFOverlayWriter: Sendable {
         for key in ["Root", "Info", "ID"] {
             if let value = file.trailer[key] { entries[key] = value }
         }
+
         var out = Data("trailer\n".utf8)
         PDFWriter.append(.dictionary(entries), to: &out)
         out.append(contentsOf: Array("\nstartxref\n\(crossReference)\n%%EOF\n".utf8))

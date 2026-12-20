@@ -21,8 +21,10 @@ import RMMarks
 /// `textWidth` could leave every label of a planner uncentred and say so
 /// nowhere.
 final class TemplateProblems {
+    /// The distinct messages noted so far.
     private(set) var messages: Set<String> = []
 
+    /// Records `message`, once however often it is noted.
     func note(_ message: String) {
         messages.insert(message)
     }
@@ -40,8 +42,9 @@ final class TemplateProblems {
 /// `@unknown default`.
 @frozen
 public enum TemplateRenderer {
-    // The template line colour and width match the tablet's exports — `Calibration`.
+    /// The template line colour and width match the tablet's exports — `Calibration`.
     private static let defaultStroke = Calibration.templateStroke
+    /// The line width of a path that sets none.
     private static let defaultStrokeWidth = Calibration.templateStrokeWidth
 
     /// Draw the template in a context whose origin is at the bottom left
@@ -61,6 +64,7 @@ public enum TemplateRenderer {
         extent: CGSize? = nil
     ) {
         let problems = drawReportingProblems(template, in: context, size: size, extent: extent)
+
         for message in problems.messages.sorted() {
             RMRenderLog.templateError("template \(template.name): \(message)")
         }
@@ -79,6 +83,7 @@ public enum TemplateRenderer {
         let extent = extent ?? size
 
         context.saveGState()
+
         defer { context.restoreGState() }
 
         context.translateBy(x: 0, y: size.height)
@@ -132,6 +137,7 @@ public enum TemplateRenderer {
 
     // MARK: - Items
 
+    /// Draws `item`, whatever it is, in `context`.
     private static func draw(
         _ item: TemplateItem,
         in context: CGContext,
@@ -159,6 +165,7 @@ public enum TemplateRenderer {
         }
     }
 
+    /// Draws `group`, repeated as it asks, in `context`.
     private static func draw(
         _ group: TemplateItem.Group,
         in context: CGContext,
@@ -205,6 +212,7 @@ public enum TemplateRenderer {
                     x: start.x + Double(column) * width * columns.direction,
                     y: start.y + Double(row) * height * rows.direction
                 )
+
                 for child in group.children {
                     draw(
                         child,
@@ -220,6 +228,7 @@ public enum TemplateRenderer {
         }
     }
 
+    /// Draws `path` in `context`, stroked, filled or both.
     private static func draw(
         _ path: TemplateItem.Path,
         in context: CGContext,
@@ -231,12 +240,15 @@ public enum TemplateRenderer {
         else { return }
 
         context.saveGState()
+
         defer { context.restoreGState() }
 
         context.addPath(cgPath)
         let fill = path.fillColor.flatMap({ color(from: $0, "fillColor", problems) })
+
         if let fill {
             context.setFillColor(red: fill.red, green: fill.green, blue: fill.blue, alpha: fill.alpha)
+
             // Filled and nothing more only where the path says nothing about a
             // stroke. A dot template may state both — a black fill and a
             // width — and filling alone would draw it with under half the ink
@@ -256,7 +268,8 @@ public enum TemplateRenderer {
         // in tone — 192 of 255 where the export averages 38.
         let black = RGBA(0, 0, 0, 1)
         let grey = RGBA(defaultStroke.red, defaultStroke.green, defaultStroke.blue, 1)
-        let stroke = path.strokeColor.flatMap({ color(from: $0, "strokeColor", problems) })
+        let stroke =
+            path.strokeColor.flatMap({ color(from: $0, "strokeColor", problems) })
             ?? (path.strokeWidth != nil ? black : grey)
         context.setStrokeColor(red: stroke.red, green: stroke.green, blue: stroke.blue, alpha: stroke.alpha)
         context.setLineWidth(
@@ -276,6 +289,7 @@ public enum TemplateRenderer {
         context.drawPath(using: fill == nil ? .stroke : .fillStroke)
     }
 
+    /// Draws the label `text` in `context`.
     private static func draw(
         _ text: TemplateItem.Text,
         in context: CGContext,
@@ -325,6 +339,7 @@ public enum TemplateRenderer {
         let position = frame(of: text.position, in: environment, "position", problems).origin
 
         context.saveGState()
+
         defer { context.restoreGState() }
 
         // The context is flipped for the sake of template coordinates — the
@@ -355,6 +370,7 @@ public enum TemplateRenderer {
         }
     }
 
+    /// The value of `value` in `environment`, or `nil` where there is none; `what` names it in a problem report.
     private static func resolve(
         _ value: TemplateValue?,
         in environment: [String: Double],
@@ -362,9 +378,11 @@ public enum TemplateRenderer {
         _ problems: TemplateProblems
     ) -> Double? {
         guard let value else { return nil }
+
         return number(value, in: environment, what, problems)
     }
 
+    /// The rectangle `box` makes in `environment`, or an empty one where there is no box.
     private static func frame(
         of box: TemplateBox?,
         in environment: [String: Double],
@@ -372,6 +390,7 @@ public enum TemplateRenderer {
         _ problems: TemplateProblems
     ) -> CGRect {
         guard let box else { return .zero }
+
         return CGRect(
             x: resolve(box.x, in: environment, "\(what).x", problems) ?? 0,
             y: resolve(box.y, in: environment, "\(what).y", problems) ?? 0,
@@ -402,6 +421,7 @@ public enum TemplateRenderer {
     /// `maximumRepeats`.
     static func repeatCount(_ value: Double) -> Int {
         guard value.isFinite else { return 1 }
+
         return Int(min(max(value.rounded(.towardZero), 1), Double(maximumRepeats)))
     }
 
@@ -444,6 +464,7 @@ public enum TemplateRenderer {
         }
     }
 
+    /// Builds the path `tokens` describe, or `nil` where it is empty.
     private static func buildPath(
         _ tokens: [TemplatePathToken],
         origin: CGPoint,
@@ -457,6 +478,7 @@ public enum TemplateRenderer {
 
         func flush() {
             guard let current = command else { return }
+
             switch current {
             case "M" where numbers.count >= 2:
                 path.move(to: CGPoint(x: origin.x + numbers[0], y: origin.y + numbers[1]))
@@ -478,6 +500,7 @@ public enum TemplateRenderer {
                 // Both are recorded here rather than dropped silently.
                 problems.note("path command \"\(current)\" with \(numbers.count) coordinates was not drawn")
             }
+
             numbers.removeAll()
         }
 
@@ -486,11 +509,13 @@ public enum TemplateRenderer {
             case .command(let next):
                 flush()
                 command = next
+
                 if next == "Z" { flush() }
             case .value(let value):
                 numbers.append(number(value, in: environment, "path coordinate", problems) ?? 0)
             }
         }
+
         flush()
 
         return path.isEmpty ? nil : path
@@ -499,9 +524,13 @@ public enum TemplateRenderer {
     /// A colour as the drawing takes it: four components in 0…1, in the order
     /// `CGContext` names them.
     private struct RGBA {
+        /// The red component.
         let red: Double
+        /// The green component.
         let green: Double
+        /// The blue component.
         let blue: Double
+        /// The alpha component.
         let alpha: Double
 
         /// Positional on purpose: the table of named colours below reads as a
@@ -533,7 +562,9 @@ public enum TemplateRenderer {
         }
 
         var hex = text
+
         if hex.hasPrefix("#") { hex.removeFirst() }
+
         guard hex.count == 6 || hex.count == 8, let value = UInt32(hex, radix: 16) else {
             problems.note("\(what) \"\(text)\" is not a colour")
             return nil
@@ -547,6 +578,7 @@ public enum TemplateRenderer {
                 1
             )
         }
+
         return RGBA(
             Double((value >> 24) & 0xFF) / 255,
             Double((value >> 16) & 0xFF) / 255,

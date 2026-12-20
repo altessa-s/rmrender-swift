@@ -161,7 +161,8 @@ enum RenderWork {
         _ transform: @escaping @Sendable (Job) async throws -> Out,
         consume: (_ position: Int, _ value: Out) throws -> Void
     ) async throws {
-        let limit = max(1, limit), heavyLimit = max(1, heavyLimit)
+        let limit = max(1, limit)
+        let heavyLimit = max(1, heavyLimit)
         let heavy = jobs.indices.map { heavy.indices.contains($0) && heavy[$0] }
         try await withThrowingTaskGroup(of: (position: Int, value: Out).self) { group in
             var next = 0
@@ -173,13 +174,16 @@ enum RenderWork {
                     let job = jobs[position]
                     next += 1
                     inFlight += 1
+
                     if heavy[position] { heavyInFlight += 1 }
+
                     group.addTask { (position, try await transform(job)) }
                 }
             }
             fill()
 
             var waiting: [Int: Out] = [:]
+
             for position in jobs.indices {
                 while waiting[position] == nil {
                     // Every position below `next` is running or waiting, and
@@ -187,12 +191,17 @@ enum RenderWork {
                     // something before it is in flight, and the oldest of that
                     // is this one. So the group cannot run dry here.
                     guard let finished = try await group.next() else { return }
+
                     waiting[finished.position] = finished.value
                 }
+
                 guard let value = waiting.removeValue(forKey: position) else { continue }
+
                 try consume(position, value)
                 inFlight -= 1
+
                 if heavy[position] { heavyInFlight -= 1 }
+
                 fill()
             }
         }
@@ -228,6 +237,7 @@ enum RenderWork {
             var next = 0
             func addNext() -> Bool {
                 guard next < jobs.count else { return false }
+
                 let position = next
                 let job = jobs[position]
                 next += 1
@@ -241,6 +251,7 @@ enum RenderWork {
             for _ in 0..<max(1, limit) where addNext() {}
 
             var done = 0
+
             while let finished = try await group.next() {
                 slots[finished.position] = finished.value
                 done += 1

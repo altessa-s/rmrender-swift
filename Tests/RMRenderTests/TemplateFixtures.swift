@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 import Foundation
+
 @testable import RMRender
 
 /// Page templates written for these tests: simple lines, grids, dots and a
@@ -192,10 +193,12 @@ struct FixtureTemplates: TemplateSource {
         """,
     ]
 
+    /// The names of the fixture templates, sorted.
     func templateNames() -> [String] {
         Self.all.keys.sorted()
     }
 
+    /// The JSON of the fixture `name`, or `nil`.
     func templateData(named name: String) -> Data? {
         Self.all[name].map { Data($0.utf8) }
     }

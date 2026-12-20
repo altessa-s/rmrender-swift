@@ -7,14 +7,15 @@ import CoreText
 import Foundation
 import PDFKit
 import RMLines
-@testable import RMRender
 import Testing
+
+@testable import RMRender
 
 // Typed text, handwriting anchors, right-to-left, every paragraph kind.
 
-// A list nested under another carries a style value of its own — 11 under a
-// numbered list, 8 under checkboxes — and `tag 3` says how deep: the high half
-// of the byte is the family, the low half the level.
+/// A list nested under another carries a style value of its own — 11 under a
+/// numbered list, 8 under checkboxes — and `tag 3` says how deep: the high half
+/// of the byte is the family, the low half the level.
 @Test("The nesting level is read from tag 3, and the first level does not carry it")
 func nestedListLevelIsReadFromTheThirdField() {
     #expect(ParagraphFormat(style: .numbered).level == 1)
@@ -32,10 +33,10 @@ func nestedListLevelIsReadFromTheThirdField() {
     #expect(ParagraphFormat(raw: 99).raw == 99)
 }
 
-// The tablet numbers three levels three ways, and each level counts on its own:
-// `1, 2, a, b, i, ii, 3` — the three follows the two.
-// The tablet sets a bullet as a glyph, not a drawn shape, and the glyph
-// depends on the level.
+/// The tablet numbers three levels three ways, and each level counts on its own:
+/// `1, 2, a, b, i, ii, 3` — the three follows the two.
+/// The tablet sets a bullet as a glyph, not a drawn shape, and the glyph
+/// depends on the level.
 @Test("The bullet marker changes with the level: dot, circle, dash")
 func bulletMarkerFollowsTheLevel() {
     #expect(PageRenderer.ListMarker.bullet(level: 1) == "\u{2022}")
@@ -53,6 +54,8 @@ func bulletMarkerFollowsTheLevel() {
     #expect(ParagraphFormat(raw: 5, second: 3, third: 2).level == 3)
 }
 
+/// Labels ordinals 1 at level 1, 2 and 27 at level 2 and 2 and 4 at level 3 and expects "1.", "b.",
+/// "aa.", "ii." and "iv.".
 @Test("Numbering depends on the level: decimal, letters, roman")
 func nestedListNumbersByLevel() {
     #expect(PageRenderer.ListMarker.label(ordinal: 1, level: 1) == "1.")
@@ -62,6 +65,8 @@ func nestedListNumbersByLevel() {
     #expect(PageRenderer.ListMarker.label(ordinal: 27, level: 2) == "aa.")
 }
 
+/// Lays out three numbered paragraphs at levels 1, 2 and 3 and expects indents of 48, 96 and 144
+/// and each ordinal 1.
 @Test("A nested item indents one more list step")
 func nestedListItemIndentsByLevel() throws {
     let text = TextBlock(
@@ -84,11 +89,11 @@ func nestedListItemIndentsByLevel() throws {
     #expect(geometry.paragraphs.map(\.ordinal) == [1, 1, 1])
 }
 
-// Weak characters — digits, punctuation, spaces — have no script of their
-// own and take it from their strong neighbours, the way the tablet does: its
-// exports carry the digits of a Russian line in the Noto run (tabular, 18.30
-// each) and the digits of an English line in the reMarkableSans run
-// (proportional, the one at 13.44).
+/// Weak characters — digits, punctuation, spaces — have no script of their
+/// own and take it from their strong neighbours, the way the tablet does: its
+/// exports carry the digits of a Russian line in the Noto run (tabular, 18.30
+/// each) and the digits of an English line in the reMarkableSans run
+/// (proportional, the one at 13.44).
 @Test("Weak characters inherit the script of their strong neighbours")
 func weakCharactersFollowTheirContext() {
     func ranges(_ string: String) -> [NSRange] {
@@ -116,10 +121,10 @@ func weakCharactersFollowTheirContext() {
     #expect(ranges("مرحبا") == [NSRange(location: 0, length: 5)])
 }
 
-// The tablet's exports carry no italic cuts for the Noto scripts and
-// synthesise the slant with the text matrix — `c = 0.3`, one value for every script, read
-// off the tablet's exports. We slant by the same amount in the font's own
-// matrix; a shear moves no advance, so the layout cannot drift.
+/// The tablet's exports carry no italic cuts for the Noto scripts and
+/// synthesise the slant with the text matrix — `c = 0.3`, one value for every script, read
+/// off the tablet's exports. We slant by the same amount in the font's own
+/// matrix; a shear moves no advance, so the layout cannot drift.
 @Test("The noto-branch italic is synthesised like the tablet's and moves no widths")
 func syntheticItalicSlantsWithoutMovingWidths() {
     let upright = EmbeddedFonts.nonLatin(size: 32, face: .sans, bold: false)
@@ -143,11 +148,11 @@ func syntheticItalicSlantsWithoutMovingWidths() {
     #expect(abs(straight - slantedWidth) < 0.5)
 }
 
-// The digit `1` is the largest single miss of the substitute face: Noto sets
-// it tabular at 17.64 where reMarkable Sans is proportional at 13.44.
-// The per-glyph correction kerns it to the tablet's width — but only in a
-// sans run: in a Noto run the tablet's digits are tabular too, and the
-// correction would be a harm (`Calibration.sansGlyphShare`).
+/// The digit `1` is the largest single miss of the substitute face: Noto sets
+/// it tabular at 17.64 where reMarkable Sans is proportional at 13.44.
+/// The per-glyph correction kerns it to the tablet's width — but only in a
+/// sans run: in a Noto run the tablet's digits are tabular too, and the
+/// correction would be a harm (`Calibration.sansGlyphShare`).
 @Test("The per-glyph correction brings a digit to the tablet width — in sans runs only")
 func glyphCorrectionAppliesInSansRunsOnly() {
     let corrected = PageRenderer.textWidth("1", size: 32, face: .sans)
@@ -165,11 +170,11 @@ func glyphCorrectionAppliesInSansRunsOnly() {
     #expect(notoTail - sansTail > 3, "in a Cyrillic context the digit is wider: \(notoTail) vs \(sansTail)")
 }
 
-// Cyrillic inside the serif styles is Noto Sans on the tablet, not a serif:
-// the tablet sets the Russian of a heading and of an emphasised paragraph in
-// NotoSans-Regular, with only the Latin stretches of the same lines in
-// reMarkableSerifSmall. Our EB Garamond covers Cyrillic, so without an
-// explicit substitution nothing would swap it out.
+/// Cyrillic inside the serif styles is Noto Sans on the tablet, not a serif:
+/// the tablet sets the Russian of a heading and of an emphasised paragraph in
+/// NotoSans-Regular, with only the Latin stretches of the same lines in
+/// reMarkableSerifSmall. Our EB Garamond covers Cyrillic, so without an
+/// explicit substitution nothing would swap it out.
 @Test("Serif-paragraph Cyrillic is set in Noto, and its lines are taller than Latin")
 func serifCyrillicGoesToNotoAndLinesGrow() {
     // The substitution: a Cyrillic stretch under the serif face measures as
@@ -200,12 +205,16 @@ func serifCyrillicGoesToNotoAndLinesGrow() {
     #expect(TypeMetrics.lineHeight(of: heading, text: "日本語") == 93.00)
     #expect(TypeMetrics.lineHeight(of: heading, text: "ไทย") == 103.00)
     #expect(TypeMetrics.lineHeight(of: heading, text: "العربية") == 136.00)
-    #expect(abs(TypeMetrics.step(
-        from: heading, to: heading, text: "日本語", previousText: "日本語"
-    ) - 181.00) < 0.05)
-    #expect(abs(TypeMetrics.step(
-        from: heading, to: heading, text: "العربية", previousText: "العربية"
-    ) - 224.00) < 0.05)
+    #expect(
+        abs(
+            TypeMetrics.step(
+                from: heading, to: heading, text: "日本語", previousText: "日本語"
+            ) - 181.00) < 0.05)
+    #expect(
+        abs(
+            TypeMetrics.step(
+                from: heading, to: heading, text: "العربية", previousText: "العربية"
+            ) - 224.00) < 0.05)
     // The cross-style seam the full-height step misses by 18: a Latin body line
     // over an Arabic subheading. The tablet steps 105.41; the split model lands
     // within a fifth of a unit, where the full-height step gives 123.25.
@@ -230,10 +239,10 @@ func serifCyrillicGoesToNotoAndLinesGrow() {
     )
 }
 
-// The horizontal the file declares wins over the one the layout arrives at:
-// where the two agree nothing changes, and where the caret is ambiguous — the
-// boundary of two writing directions — only the file knows the answer. The
-// vertical stays the layout's: the file does not carry one.
+/// The horizontal the file declares wins over the one the layout arrives at:
+/// where the two agree nothing changes, and where the caret is ambiguous — the
+/// boundary of two writing directions — only the file knows the answer. The
+/// vertical stays the layout's: the file does not carry one.
 @Test("The anchor horizontal from the file wins over the computed one; the vertical stays ours")
 func fileOriginXWinsOverTheComputedOne() throws {
     let text = typedText(["hello world", "second"])
@@ -246,18 +255,19 @@ func fileOriginXWinsOverTheComputedOne() throws {
     #expect(declared.y == computed.y, "the file carries no vertical — it is computed")
 }
 
-// Handwriting anchored to typed text is counted from its paragraph, and the
-// parser cannot say where that paragraph lands: one too long for a line takes
-// more than one step, and how much more takes a font and a column width. A
-// flat step per paragraph would answer wrong: everything anchored below a
-// wrapped paragraph would stand that paragraph's overflow too high.
+/// Handwriting anchored to typed text is counted from its paragraph, and the
+/// parser cannot say where that paragraph lands: one too long for a line takes
+/// more than one step, and how much more takes a font and a column width. A
+/// flat step per paragraph would answer wrong: everything anchored below a
+/// wrapped paragraph would stand that paragraph's overflow too high.
 @Test("Handwriting anchored below a wrapped paragraph goes down with it")
 func anchoredStrokeFollowsAWrappedParagraph() throws {
     let long = String(repeating: "abcdefghij ", count: 24)
     let short = typedText(["one", "two", "three"])
     let wrapped = typedText([long, "two", "three"])
 
-    let extra = TextGeometry(wrapped, pageSize: PageRenderer.defaultPageSize)
+    let extra =
+        TextGeometry(wrapped, pageSize: PageRenderer.defaultPageSize)
         .paragraphs[0].lines.count - 1
     #expect(extra > 0, "the fixture has to wrap for this test to say anything")
 
@@ -273,29 +283,31 @@ func anchoredStrokeFollowsAWrappedParagraph() throws {
     )
 }
 
-// The pen, not the corner of a box: against the tablet's export,
-// handwriting fastened to a line counts from that line's **baseline**
-// and from the margin plus what stands typed before it. Counting from the top of
-// the paragraph's box puts it an ascent too high — 63.2 units on a heading of 64.
+/// The pen, not the corner of a box: against the tablet's export,
+/// handwriting fastened to a line counts from that line's **baseline**
+/// and from the margin plus what stands typed before it. Counting from the top of
+/// the paragraph's box puts it an ascent too high — 63.2 units on a heading of 64.
 @Test("An anchor counts from the baseline of its line, not from the top of the box")
 func anchorCountsFromTheBaseline() throws {
     let text = typedText(["one", "two", "three", "four"])
+
     for paragraph in 0..<4 {
         let point = try placedPoint(anchoredStroke(to: paragraph), on: text)
         // At the start of a line the pen is at the margin: the origin plus the
         // four units the text is inset by.
         #expect(abs(Double(point.x) - (text.originX + TypeMetrics.textInset)) < 0.01)
-        let expected = text.originY
+        let expected =
+            text.originY
             + TypeMetrics.firstBaselineDrop(size: TypeMetrics.body)
             + Double(paragraph) * TypeMetrics.paragraphStep
         #expect(abs(Double(point.y) - expected) < 0.01, "paragraph \(paragraph)")
     }
 }
 
-// The anchor names a character, and a character of a wrapped paragraph stands on
-// one of its visual lines — the fourth of four on the page this test checks
-// against. Answering with the paragraph instead puts the handwriting three
-// wrapped lines too high and a whole line's worth of text too far left.
+/// The anchor names a character, and a character of a wrapped paragraph stands on
+/// one of its visual lines — the fourth of four on the page this test checks
+/// against. Answering with the paragraph instead puts the handwriting three
+/// wrapped lines too high and a whole line's worth of text too far left.
 @Test("An anchor at the end of a wrapped paragraph lands on its last line, at its end")
 func anchorFollowsTheCharacterToItsVisualLine() throws {
     let long = String(repeating: "abcdefghij ", count: 24)
@@ -312,15 +324,16 @@ func anchorFollowsTheCharacterToItsVisualLine() throws {
     let lastBaseline = try #require(paragraph.lines.last?.baseline)
     #expect(abs(Double(end.y) - lastBaseline) < 0.01)
     #expect(
-        abs(Double(end.y - start.y)
-            - Double(paragraph.lines.count - 1) * TypeMetrics.wrapStep) < 0.01
+        abs(
+            Double(end.y - start.y)
+                - Double(paragraph.lines.count - 1) * TypeMetrics.wrapStep) < 0.01
     )
     #expect(Double(end.x) > Double(start.x) + 100, "the pen ends far along the last line")
 }
 
-// The step out of a paragraph belongs to that paragraph, and the anchoring
-// reads it where the drawing reads it: a heading leaves 115.36 behind it where
-// an ordinary paragraph leaves 69.55.
+/// The step out of a paragraph belongs to that paragraph, and the anchoring
+/// reads it where the drawing reads it: a heading leaves 115.36 behind it where
+/// an ordinary paragraph leaves 69.55.
 @Test("A heading pushes the handwriting under it as far as it pushes the text")
 func anchoredStrokeTakesTheStepOfTheParagraphAbove() throws {
     let plain = typedText(["Head", "text"])
@@ -331,16 +344,17 @@ func anchoredStrokeTakesTheStepOfTheParagraphAbove() throws {
 
     // Two contributions, and both belong to the paragraph above: the step it
     // leaves behind, and the deeper first baseline its own size takes.
-    let expected = TypeMetrics.step(from: ParagraphFormat(style: .heading), to: nil)
+    let expected =
+        TypeMetrics.step(from: ParagraphFormat(style: .heading), to: nil)
         - TypeMetrics.paragraphStep
         + TypeMetrics.firstBaselineDrop(size: TypeMetrics.heading1)
         - TypeMetrics.firstBaselineDrop(size: TypeMetrics.body)
     #expect(abs(Double(underHeading.y - underPlain.y) - expected) < 0.01)
 }
 
-// A stroke that is not anchored is at the sheet's coordinates already, and one
-// that has been placed is too: the anchor is spent in the moving, or a second
-// pass would move it twice.
+/// A stroke that is not anchored is at the sheet's coordinates already, and one
+/// that has been placed is too: the anchor is spent in the moving, or a second
+/// pass would move it twice.
 @Test("Only the anchored strokes are moved, and only once")
 func placingLeavesTheRestAlone() throws {
     let text = typedText(["one", "two"])
@@ -359,10 +373,10 @@ func placingLeavesTheRestAlone() throws {
     #expect(geometry.placing([placed]).first?.points.first == placed.points.first)
 }
 
-// A typed list is text plus a marker the text does not contain: the bullets
-// and the checkboxes live in the styles of the paragraphs, and a page whose
-// styles are dropped comes out as a list with nothing in front of its items.
-// That is exactly what a live notebook looked like.
+/// A typed list is text plus a marker the text does not contain: the bullets
+/// and the checkboxes live in the styles of the paragraphs, and a page whose
+/// styles are dropped comes out as a list with nothing in front of its items.
+/// That is exactly what a live notebook looked like.
 @Test("A bullet and a checkbox are drawn, and an empty item still gets one")
 func rendersListMarkers() throws {
     let plain = try PageRenderer.pdf(pages: [typedPage(lines: ["one", "two"])])
@@ -376,9 +390,9 @@ func rendersListMarkers() throws {
     #expect(try ink(in: empty) > 0, "an empty checkbox is still a checkbox")
 }
 
-// A done item is not merely a ticked box: the tablet fills the box and strikes
-// the text through — against its own export, an outlined
-// box with a dark tick alone reads as "half done".
+/// A done item is not merely a ticked box: the tablet fills the box and strikes
+/// the text through — against its own export, an outlined
+/// box with a dark tick alone reads as "half done".
 @Test("A ticked item is filled in and struck through")
 func rendersCheckedItem() throws {
     let unchecked = try PageRenderer.pdf(
@@ -392,8 +406,8 @@ func rendersCheckedItem() throws {
     #expect(try ink(in: checked) > (try ink(in: unchecked)))
 }
 
-// The numbers of a numbered list are not in the file at all — the tablet
-// counts the items, and a run is broken by anything that is not one of them.
+/// The numbers of a numbered list are not in the file at all — the tablet
+/// counts the items, and a run is broken by anything that is not one of them.
 @Test("Numbered items count themselves, and the count starts again after a break")
 func numbersRestartAfterANonItem() throws {
     let pdf = try PageRenderer.pdf(
@@ -412,10 +426,10 @@ func numbersRestartAfterANonItem() throws {
     #expect(text.components(separatedBy: "1.").count - 1 == 2, "two runs, each starting at one")
 }
 
-// The faces have to come out of the package, not off the machine: a font
-// found by name is a font that may be missing, renamed or a different cut, and
-// then the same notebook looks different on two Macs. The fallback exists, but
-// reaching it means the build is broken.
+/// The faces have to come out of the package, not off the machine: a font
+/// found by name is a font that may be missing, renamed or a different cut, and
+/// then the same notebook looks different on two Macs. The fallback exists, but
+/// reaching it means the build is broken.
 @Test("Typed text is set in the faces we carry")
 func usesTheEmbeddedFaces() throws {
     let body = CTFontCopyPostScriptName(EmbeddedFonts.body(size: 20)) as String
@@ -434,12 +448,12 @@ func usesTheEmbeddedFaces() throws {
     #expect(weight > 0.3, "the bold face is bold: \(weight)")
 }
 
-// A list leaves no gap behind it. On the tablet's own export of a page
-// with a list of seven items, the step from the last item to the
-// ordinary paragraph below is 69.55, the same as any other. Doubling that step
-// would put a phantom blank line under every list — the blank
-// line in that document is an empty paragraph the document itself carries, and
-// an empty paragraph is a line like any other.
+/// A list leaves no gap behind it. On the tablet's own export of a page
+/// with a list of seven items, the step from the last item to the
+/// ordinary paragraph below is 69.55, the same as any other. Doubling that step
+/// would put a phantom blank line under every list — the blank
+/// line in that document is an empty paragraph the document itself carries, and
+/// an empty paragraph is a line like any other.
 @Test("Ordinary text after a list starts one step lower, not two")
 func listLeavesNoGapBehindIt() throws {
     let withList = try PageRenderer.pdf(
@@ -453,10 +467,10 @@ func listLeavesNoGapBehindIt() throws {
     #expect(abs((try lowestInk(in: withList)) - (try lowestInk(in: withoutList))) <= 1)
 }
 
-// The step belongs to the paragraph left behind, and a heading leaves more room
-// than an ordinary line. On the export: 115.36 after a heading, 85.75
-// after an emphasised paragraph, 63.30 after a subheading — and no formula on
-// the two type sizes fits, since 36 above 32 leaves less room than 32 above 32.
+/// The step belongs to the paragraph left behind, and a heading leaves more room
+/// than an ordinary line. On the export: 115.36 after a heading, 85.75
+/// after an emphasised paragraph, 63.30 after a subheading — and no formula on
+/// the two type sizes fits, since 36 above 32 leaves less room than 32 above 32.
 @Test("The step out of a paragraph depends on the paragraph, not on the size")
 func stepDependsOnTheParagraphAbove() throws {
     let plain = ParagraphFormat(style: .plain)
@@ -512,9 +526,9 @@ func stepDependsOnTheParagraphAbove() throws {
     #expect(try inkHeight(in: afterHeading) > inkHeight(in: withoutHeading))
 }
 
-// The items of a list stand 48 units to the right of the margin — on
-// the export, paragraphs begin at 238 and every item at 286. A whole line
-// step would be half again too far.
+/// The items of a list stand 48 units to the right of the margin — on
+/// the export, paragraphs begin at 238 and every item at 286. A whole line
+/// step would be half again too far.
 @Test("A list item is indented by the known amount")
 func listIndentIsMeasured() throws {
     #expect(TypeMetrics.listIndent == 48)
@@ -525,10 +539,10 @@ func listIndentIsMeasured() throws {
     #expect(try ink(in: item) != (try ink(in: plain)))
 }
 
-// Two steps, not one. The tablet moves 45.55 units to the continuation of a
-// paragraph and 69.55 to a new one — read off the baselines of its own
-// export. One step of 70 for both puts a wrapped line 53% too far down, and a
-// paragraph of three lines nearly a whole line out of place.
+/// Two steps, not one. The tablet moves 45.55 units to the continuation of a
+/// paragraph and 69.55 to a new one — read off the baselines of its own
+/// export. One step of 70 for both puts a wrapped line 53% too far down, and a
+/// paragraph of three lines nearly a whole line out of place.
 @Test("A wrapped line sits closer than a new paragraph")
 func wrapStepIsShorterThanTheParagraphStep() throws {
     // Two visual lines either way: once by wrapping one paragraph, once as two
@@ -543,15 +557,16 @@ func wrapStepIsShorterThanTheParagraphStep() throws {
     #expect(wrappedHeight < separateHeight)
     // The difference is the difference between the steps — 24 units, and a
     // unit of `.rm` comes to 0.424 pt on a sheet this wide.
-    let expected = (TypeMetrics.paragraphStep - TypeMetrics.wrapStep)
+    let expected =
+        (TypeMetrics.paragraphStep - TypeMetrics.wrapStep)
         * (PaperSize.a4.points().width / PageRenderer.defaultPageSize.width)
     #expect(abs(Double(separateHeight - wrappedHeight) - expected) < 3, "\(expected)")
 }
 
-// The origin the file gives is the top of the first line, not its baseline.
-// Against the tablet's own export of a typed page, the
-// block starts at 234 and the first baseline stands at 267.59. Drawing the
-// first line straight at the origin puts the whole block 10.6 pt too high.
+/// The origin the file gives is the top of the first line, not its baseline.
+/// Against the tablet's own export of a typed page, the
+/// block starts at 234 and the first baseline stands at 267.59. Drawing the
+/// first line straight at the origin puts the whole block 10.6 pt too high.
 @Test("The first line stands a baseline below the origin, not on it")
 func firstBaselineSitsBelowTheOrigin() throws {
     let pdf = try PageRenderer.pdf(pages: [typedPage(lines: ["Ag"])])
@@ -578,8 +593,8 @@ func firstBaselineSitsBelowTheOrigin() throws {
     #expect(Double(top) > 300 * scale - capHeight, "the ink starts below the origin, not at it")
 }
 
-// The third level of heading, the one `tag 1` alone cannot see: an emphasised
-// paragraph is set at 46 units and one whose style record goes on at 36.
+/// The third level of heading, the one `tag 1` alone cannot see: an emphasised
+/// paragraph is set at 46 units and one whose style record goes on at 36.
 @Test("A subheading is smaller than an emphasised paragraph")
 func subheadingIsSetSmaller() throws {
     let emphasis = try PageRenderer.pdf(
@@ -602,8 +617,8 @@ func subheadingIsSetSmaller() throws {
     #expect(try inkHeight(in: subheading) < (try inkHeight(in: heading)))
 }
 
-// Bold and italic live on the characters; drawn as plain text, an accent
-// inside a note would disappear without a word.
+/// Bold and italic live on the characters; drawn as plain text, an accent
+/// inside a note would disappear without a word.
 @Test("A bold stretch is drawn heavier and an italic one leans")
 func drawsFaces() throws {
     let plain = try PageRenderer.pdf(pages: [typedPage(lines: ["one two three"])])
@@ -631,10 +646,10 @@ func drawsFaces() throws {
     #expect(try raster(italic).dark != (try raster(plain).dark), "a leaning face is not the upright one")
 }
 
-// Every weight and slope is a cut of its own in the package, not a trick played
-// on the regular one. A test by trait rather than by file name: a renaming that
-// changes nothing must not fail, and a shear that leaves the traits untouched
-// must not pass.
+/// Every weight and slope is a cut of its own in the package, not a trick played
+/// on the regular one. A test by trait rather than by file name: a renaming that
+/// changes nothing must not fail, and a shear that leaves the traits untouched
+/// must not pass.
 @Test("Bold and italic are cuts of their own, in both families")
 func facesAreRealCuts() {
     func traits(_ font: CTFont) -> (weight: Double, slant: Double, matrix: CGAffineTransform) {
@@ -673,7 +688,9 @@ func facesAreRealCuts() {
         // its exports name the bold face for it — so its widths are the
         // bold's and the lean is in the matrix.
         #expect(both.weight == bold.weight, "serif: \(serif)")
-        #expect(abs(both.matrix.c - EmbeddedFonts.syntheticItalicSlant) < 0.001, "serif: \(serif) — bold italic leans by the matrix")
+        #expect(
+            abs(both.matrix.c - EmbeddedFonts.syntheticItalicSlant) < 0.001,
+            "serif: \(serif) — bold italic leans by the matrix")
     }
 
     // The names the two families are actually made of, so that a wrong file in
@@ -692,6 +709,7 @@ func facesAreRealCuts() {
     #expect(names[1] == names[3] && names[5] == names[7], "bold italic is the bold's file: \(names)")
 }
 
+/// Renders a line with a face run that extends past its end and expects a PDF that still has ink.
 @Test("A stretch past the end of its line is dropped, not drawn wrongly")
 func aFaceOutsideTheLineIsIgnored() throws {
     // The file counts characters and the string counts UTF-16; a range that
@@ -708,8 +726,8 @@ func aFaceOutsideTheLineIsIgnored() throws {
     #expect(try ink(in: pdf) > 0, "the line is still drawn")
 }
 
-// The width the file declares beats the width worked out from the origin: the
-// derivation holds only while the column is centred on the sheet.
+/// The width the file declares beats the width worked out from the origin: the
+/// derivation holds only while the column is centred on the sheet.
 @Test("A declared column wraps the text the origin would have let through")
 func declaredColumnWidthWraps() throws {
     let line = String(repeating: "abcdefghij ", count: 5)
@@ -719,9 +737,9 @@ func declaredColumnWidthWraps() throws {
     #expect(try inkHeight(in: narrow) > (try inkHeight(in: wide)))
 }
 
-// A paragraph wider than the column is wrapped by the tablet; without wrapping
-// it would run off the sheet here: a 163-character paragraph would be cut in
-// the middle of a word, with everything after it lost.
+/// A paragraph wider than the column is wrapped by the tablet; without wrapping
+/// it would run off the sheet here: a 163-character paragraph would be cut in
+/// the middle of a word, with everything after it lost.
 @Test("A long paragraph is wrapped instead of running off the sheet")
 func wrapsLongParagraphs() throws {
     let long = String(repeating: "abcdefghij ", count: 40)
@@ -738,6 +756,8 @@ func wrapsLongParagraphs() throws {
     #expect(page.getBoxRect(.mediaBox).width > 0)
 }
 
+/// Renders two typed lines and expects a `/Font` resource and a larger file than the blank page's,
+/// which has no `/Font`.
 @Test("Typed text reaches the PDF")
 func rendersTypedText() throws {
     // The regression this guards: parsing text only to position the handwriting
@@ -760,6 +780,8 @@ func rendersTypedText() throws {
     #expect(pdf.count > blank.count)
 }
 
+/// Measures a page of forty "line" paragraphs and no strokes and expects ribbon bounds taller than
+/// the default page.
 @Test("A page of text alone does not count as empty")
 func typedTextWidensTheSheet() {
     // Bounds computed from strokes alone — of which there are none — would
@@ -771,6 +793,8 @@ func typedTextWidensTheSheet() {
     #expect(bounds.height > PageRenderer.defaultPageSize.height)
 }
 
+/// Measures "Hi" less its last glyph and expects the width of "H" within half a point, and "ต์", a
+/// base and a mark, to measure under 1.
 @Test("A width less its rightmost glyph leaves the glyph off, never a mark")
 func widthLessTheRightmostGlyph() {
     // "Hi" less the "i" is "H" — to the kerning of the pair.
@@ -783,12 +807,15 @@ func widthLessTheRightmostGlyph() {
     #expect(marked < 1, "\(marked)")
 }
 
+/// Lays out a Korean sentence across at least two lines and expects every line but the last to end
+/// on a space character, never inside a word.
 @Test("Korean wraps at spaces, not between syllables")
 func koreanWrapsAtSpaces() throws {
     // Two sentences of the corpus, long enough to wrap twice at the body
     // size. The tablet breaks Hangul at spaces like Latin; CoreText alone
     // breaks it between syllables like the ideographs.
-    let sentence = "키스의 고유조건은 입술끼리 만나야 하고 특별한 기술은 필요치 않다. "
+    let sentence =
+        "키스의 고유조건은 입술끼리 만나야 하고 특별한 기술은 필요치 않다. "
         + "나는 유리를 먹을 수 있어요. 그래도 아프지 않아요."
     let page = typedPage(lines: [sentence])
     let text = try #require(page.text)
@@ -796,12 +823,15 @@ func koreanWrapsAtSpaces() throws {
     let paragraph = try #require(geometry.paragraphs.first)
     #expect(paragraph.lines.count >= 2, "the sentence must wrap for the rule to matter")
     let storage = sentence as NSString
+
     for line in paragraph.lines.dropLast() {
         let last = storage.character(at: line.range.location + line.range.length - 1)
         #expect(last == 0x20, "a line ends on a space, not inside a word")
     }
 }
 
+/// Measures forty lines of text and expects the sheet's bottom to lie at the text frame's bottom
+/// plus `InkEdge.textFoot`.
 @Test("A sheet grown by text keeps the tablet's room under the last line")
 func typedTextKeepsAFootBelowItsFrame() throws {
     let page = typedPage(lines: Array(repeating: "line", count: 40))
@@ -816,6 +846,8 @@ func typedTextKeepsAFootBelowItsFrame() throws {
     #expect(abs(bottom - (frame + PageRenderer.InkEdge.textFoot)) < 0.01, "\(bottom) vs \(frame)")
 }
 
+/// Renders "Кириллица" and expects a `/Font` resource and a file over half the size of the one for
+/// the Latin "Kirillitsa".
 @Test("Cyrillic survives the way to the PDF")
 func rendersCyrillic() throws {
     // Half of this library is in Russian. Drawing through `showText` would
@@ -829,6 +861,8 @@ func rendersCyrillic() throws {
     let latin = try PageRenderer.pdf(pages: [typedPage(lines: ["Kirillitsa"])])
     #expect(Double(pdf.count) > Double(latin.count) * 0.5)
 }
+/// Places the pen at offsets 0, 1 and 2 of "Wide opening glyph" and expects offsets 0 and 1 at the
+/// text margin and offset 2 one "W" width further.
 @Test("An anchor to the first character puts the pen at the text edge, not past the first letter")
 func anchorToTheFirstCharacterStandsAtTheMargin() throws {
     let page = typedPage(lines: ["Wide opening glyph"])
@@ -852,9 +886,9 @@ func anchorToTheFirstCharacterStandsAtTheMargin() throws {
     #expect(abs(second.x - margin - firstGlyph) < 0.5, "\(second.x - margin) vs \(firstGlyph)")
 }
 
-// A character on a line boundary belongs to the line that begins there:
-// the pen stands before the character, so the line is the one the character
-// lies in.
+/// A character on a line boundary belongs to the line that begins there:
+/// the pen stands before the character, so the line is the one the character
+/// lies in.
 @Test("An anchor to the first character of a new line takes that line, not the previous one")
 func anchorAtALineBreakTakesTheLineThatBegins() throws {
     // A paragraph guaranteed to wrap: one word repeated many times.
@@ -879,10 +913,10 @@ func anchorAtALineBreakTakesTheLineThatBegins() throws {
     #expect(lastOfFirst.y == paragraph.lines[0].baseline)
 }
 
-// "After the text" and a paragraph's newline come out of RMLines one past the
-// letters: the character the pen would stand before is the one that would
-// come next. Without `anchor_origin_x` the pen is computed, and it has to
-// land after the last letter, not before it.
+/// "After the text" and a paragraph's newline come out of RMLines one past the
+/// letters: the character the pen would stand before is the one that would
+/// come next. Without `anchor_origin_x` the pen is computed, and it has to
+/// land after the last letter, not before it.
 @Test("An anchor one past the letters puts the pen after the text")
 func anchorPastTheLettersStandsAfterTheText() throws {
     let words = "abc"
@@ -965,10 +999,10 @@ private func arabicFlankedPage(declaredOriginX: (right: Float, left: Float)? = n
     return Data(bytes)
 }
 
-// Two anchors on one page, and each has to find its own character. A single
-// anchored stroke — all the other fixtures carry — cannot show a node's
-// anchor leaking into its neighbour, and on a right-to-left line the leak is
-// invisible in y: both ends share the baseline and differ only in x.
+/// Two anchors on one page, and each has to find its own character. A single
+/// anchored stroke — all the other fixtures carry — cannot show a node's
+/// anchor leaking into its neighbour, and on a right-to-left line the leak is
+/// invisible in y: both ends share the baseline and differ only in x.
 @Test("Two anchors on one Arabic line are read apart, each with its own character")
 func arabicPageCarriesAnAnchorAtEitherEnd() throws {
     let page = try RMParser.parsePage(arabicFlankedPage())
@@ -1001,11 +1035,11 @@ func arabicPageCarriesAnAnchorAtEitherEnd() throws {
     #expect(byOffset[arabicGreeting.unicodeScalars.count] == 401.5)
 }
 
-// An Arabic line is laid out from the right margin leftwards, and everything
-// fastened to it inherits that: handwriting hung on the start of the line
-// belongs to the right of the text, and handwriting hung on its end to the
-// left. Laid out left-to-right the two swap sides — and nothing else about the
-// page changes, which is why this needs an assertion of its own.
+/// An Arabic line is laid out from the right margin leftwards, and everything
+/// fastened to it inherits that: handwriting hung on the start of the line
+/// belongs to the right of the text, and handwriting hung on its end to the
+/// left. Laid out left-to-right the two swap sides — and nothing else about the
+/// page changes, which is why this needs an assertion of its own.
 @Test("An Arabic line runs from the right margin, and its handwriting flanks it on both sides")
 func arabicLineRunsRightToLeftAndItsStrokesFlankIt() throws {
     #expect(TextGeometry.isRightToLeft(arabicGreeting))
@@ -1067,13 +1101,17 @@ private func styleRecords(
 ) -> [StyleRecord] {
     var keys: [Int: (author: UInt8, counter: UInt64)] = [0: (0, 0)]
     var index = 0
+
     for (number, line) in lines.enumerated().dropLast() {
         index += line.unicodeScalars.count
         keys[number + 1] = (firstCharacter.author, firstCharacter.counter + UInt64(index))
-        index += 1                                        // the newline itself
+        index += 1  // the newline itself
     }
+
     return lines.indices.compactMap { number in
+
         guard let format = formats[number], let key = keys[number] else { return nil }
+
         return StyleRecord(
             key: key,
             style: format.raw,
@@ -1091,23 +1129,23 @@ private func styleRecords(
 /// paragraph stands above it, and the three levels of heading have to survive
 /// standing next to one another.
 private let mixedStyleLines = [
-    "Chapter",              // 0  heading, level 1
-    "Section",              // 1  subheading with the further fields, level 2
-    "Note",                 // 2  bare subheading, level 3
-    "Plain body text.",     // 3  no style record at all
-    "First bullet",         // 4
-    "Nested bullet",        // 5
-    "Second bullet",        // 6
-    "Between the lists.",   // 7  breaks the run, so the numbering starts at one
-    "Step one",             // 8
-    "Step two",             // 9
-    "Sub step",             // 10
-    "Deeper sub step",      // 11
-    "Step three",           // 12 the three follows the two, past the nesting
-    "A task",               // 13
-    "A done task",          // 14
-    "A nested task",        // 15
-    "Closing remark.",      // 16
+    "Chapter",  // 0  heading, level 1
+    "Section",  // 1  subheading with the further fields, level 2
+    "Note",  // 2  bare subheading, level 3
+    "Plain body text.",  // 3  no style record at all
+    "First bullet",  // 4
+    "Nested bullet",  // 5
+    "Second bullet",  // 6
+    "Between the lists.",  // 7  breaks the run, so the numbering starts at one
+    "Step one",  // 8
+    "Step two",  // 9
+    "Sub step",  // 10
+    "Deeper sub step",  // 11
+    "Step three",  // 12 the three follows the two, past the nesting
+    "A task",  // 13
+    "A done task",  // 14
+    "A nested task",  // 15
+    "Closing remark.",  // 16
 ]
 
 /// The style record each of those paragraphs carries.
@@ -1123,7 +1161,7 @@ private let mixedStyleFormats: [Int: ParagraphFormat] = [
     1: ParagraphFormat(style: .subheading, hasFurtherFields: true),
     2: ParagraphFormat(style: .subheading, hasFurtherFields: false),
     4: ParagraphFormat(style: .bullet),
-    5: ParagraphFormat(raw: 5, second: 3, third: 0x01),    // bullet, level 2
+    5: ParagraphFormat(raw: 5, second: 3, third: 0x01),  // bullet, level 2
     6: ParagraphFormat(style: .bullet),
     7: ParagraphFormat(style: .plain),
     8: ParagraphFormat(style: .numbered),
@@ -1133,7 +1171,7 @@ private let mixedStyleFormats: [Int: ParagraphFormat] = [
     12: ParagraphFormat(style: .numbered),
     13: ParagraphFormat(style: .checkbox),
     14: ParagraphFormat(style: .checkboxChecked),
-    15: ParagraphFormat(raw: 8, second: 3, third: 0x11),   // checkbox, level 2
+    15: ParagraphFormat(raw: 8, second: 3, third: 0x11),  // checkbox, level 2
     16: ParagraphFormat(style: .plain),
 ]
 
@@ -1142,7 +1180,7 @@ private func mixedStylePage(lines: [String] = mixedStyleLines) -> Data {
     let firstCharacter: (author: UInt8, counter: UInt64) = (1, 10)
     return makeTextPage(
         records: [
-            TextRecord(id: firstCharacter, left: (0, 0), text: lines.joined(separator: "\n")),
+            TextRecord(id: firstCharacter, left: (0, 0), text: lines.joined(separator: "\n"))
         ],
         styles: styleRecords(
             lines: lines, firstCharacter: firstCharacter, formats: mixedStyleFormats
@@ -1152,11 +1190,11 @@ private func mixedStylePage(lines: [String] = mixedStyleLines) -> Data {
     )
 }
 
-// Every style this file has been tested with so far stood alone on a page of
-// two or three lines. A live typed page is not like that: the kinds sit next
-// to each other, and each one's record is keyed by the newline of the one
-// above — so a style read one paragraph out lands on its neighbour and every
-// paragraph after it, and on a page of one style that is invisible.
+/// Every style this file has been tested with so far stood alone on a page of
+/// two or three lines. A live typed page is not like that: the kinds sit next
+/// to each other, and each one's record is keyed by the newline of the one
+/// above — so a style read one paragraph out lands on its neighbour and every
+/// paragraph after it, and on a page of one style that is invisible.
 @Test("A page of mixed paragraph kinds reads each style onto its own paragraph")
 func mixedStylePageReadsEveryKind() throws {
     let page = try RMParser.parsePage(mixedStylePage())
@@ -1181,7 +1219,7 @@ func mixedStylePageReadsEveryKind() throws {
     let bare = try RMParser.parsePage(
         makeTextPage(
             records: [
-                TextRecord(id: (1, 10), left: (0, 0), text: mixedStyleLines.joined(separator: "\n")),
+                TextRecord(id: (1, 10), left: (0, 0), text: mixedStyleLines.joined(separator: "\n"))
             ],
             origin: (-576, 200),
             columnWidth: 1152
@@ -1190,10 +1228,10 @@ func mixedStylePageReadsEveryKind() throws {
     #expect(page.skippedBlocks == bare.skippedBlocks)
 }
 
-// The three sizes and the three faces are decided by the style record, and two
-// of the kinds share their `tag 1`. Laid out together the sizes have to come
-// out in the order the tablet sets them — a heading over a section over a
-// note — and the body has to stay the body between them.
+/// The three sizes and the three faces are decided by the style record, and two
+/// of the kinds share their `tag 1`. Laid out together the sizes have to come
+/// out in the order the tablet sets them — a heading over a section over a
+/// note — and the body has to stay the body between them.
 @Test("Mixed styles lay out at the size and in the face each kind is set in")
 func mixedStyleFacesAndSizes() throws {
     let page = try RMParser.parsePage(mixedStylePage())
@@ -1226,10 +1264,10 @@ func mixedStyleFacesAndSizes() throws {
     #expect(abs((baselines[9] - baselines[8]) - TypeMetrics.paragraphStep) < 0.01)
 }
 
-// Numbering and indenting are both worked out from the run of paragraphs, not
-// from any one of them, and both are where a mixed page differs from a page of
-// one list: the count has to survive a nested item and start again after the
-// text that breaks the run.
+/// Numbering and indenting are both worked out from the run of paragraphs, not
+/// from any one of them, and both are where a mixed page differs from a page of
+/// one list: the count has to survive a nested item and start again after the
+/// text that breaks the run.
 @Test("Mixed lists number themselves per level and indent by their depth")
 func mixedStyleListsCountAndIndent() throws {
     let page = try RMParser.parsePage(mixedStylePage())
@@ -1243,6 +1281,7 @@ func mixedStyleListsCountAndIndent() throws {
         #expect(indents[number] == 0, "paragraph \(number) is not a list item")
         #expect(ordinals[number] == 0)
     }
+
     // One list step per level of nesting.
     #expect(indents[4] == TypeMetrics.listIndent)
     #expect(indents[5] == 2 * TypeMetrics.listIndent)
@@ -1264,16 +1303,16 @@ func mixedStyleListsCountAndIndent() throws {
     #expect(PageRenderer.ListMarker.bullet(level: geometry.paragraphs[5].level) == "\u{25E6}")
 }
 
-// The whole page has to reach the paper, not merely parse: the markers, the
-// three sizes and the indents are all drawing that the same lines without
-// their styles do not have.
+/// The whole page has to reach the paper, not merely parse: the markers, the
+/// three sizes and the indents are all drawing that the same lines without
+/// their styles do not have.
 @Test("A page of mixed paragraph kinds is drawn with more on it than the bare lines")
 func mixedStylePageReachesThePDF() throws {
     let styled = try RMParser.parsePage(mixedStylePage())
     let bare = try RMParser.parsePage(
         makeTextPage(
             records: [
-                TextRecord(id: (1, 10), left: (0, 0), text: mixedStyleLines.joined(separator: "\n")),
+                TextRecord(id: (1, 10), left: (0, 0), text: mixedStyleLines.joined(separator: "\n"))
             ],
             origin: (-576, 200),
             columnWidth: 1152
@@ -1286,6 +1325,8 @@ func mixedStylePageReachesThePDF() throws {
     #expect(try ink(in: withStyles) > ink(in: withoutStyles), "markers and bigger type put more on the page")
 }
 
+/// Lays out bullet, bullet, numbered, numbered, bullet, numbered paragraphs and expects the
+/// ordinals 1, 2 at the second run and 1 again after the bullet.
 @Test("A numbered list starts again after a run of another family")
 func numberingRestartsWhenTheFamilyChanges() throws {
     // The page from the tablet, exported from its own app:
@@ -1324,6 +1365,9 @@ func numberingRestartsWhenTheFamilyChanges() throws {
     #expect(ordinals[5] == 1, "a bullet between numbered runs breaks the count, got \(ordinals[5])")
 }
 
+/// Measures a 936-wide text column on a Move's sheet of 820.3 x 1458.3 and expects a sheet as wide
+/// as the Move is tall with the text origin at 359.15, and a 740-wide column to keep the Move's
+/// width.
 @Test("A column wider than a Move's sheet takes the square sheet, the way the tablet exports it")
 func wideColumnSquaresTheSheet() {
     // Automatic reflow on a Move: a 936 column from −370 on an 820 canvas.

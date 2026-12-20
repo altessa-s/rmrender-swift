@@ -6,24 +6,27 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import RMLines
-@testable import RMRender
 import Testing
+
+@testable import RMRender
 
 // A page of an imported PDF and a page added on the tablet are told apart by
 // one thing: whether `redir` is there. Read that wrong and the marks land on
 // someone else's page — a document that looks entirely fine and is wrong.
 
+/// Parses a three-page `.content` where the first two pages carry a `redir` value and the third has
+/// none, and expects the ids p0, p1, p3 in order with redirections 0, 1 and nil.
 @Test("A page of the imported file carries its number, an inserted one does not")
 func redirTellsInsertedPagesApart() throws {
     // Shaped after a real file: the first pages come from the PDF,
     // the last was added on the tablet and has no `redir` key at all.
     let content = """
-    {"formatVersion": 2, "cPages": {"pages": [
-      {"id": "p0", "redir": {"timestamp": "1:2", "value": 0}, "template": {"timestamp": "1:2", "value": "Blank"}},
-      {"id": "p1", "redir": {"timestamp": "1:2", "value": 1}, "template": {"timestamp": "1:2", "value": "Blank"}},
-      {"id": "p3", "template": {"timestamp": "1:2", "value": "Blank"}}
-    ]}}
-    """
+        {"formatVersion": 2, "cPages": {"pages": [
+          {"id": "p0", "redir": {"timestamp": "1:2", "value": 0}, "template": {"timestamp": "1:2", "value": "Blank"}},
+          {"id": "p1", "redir": {"timestamp": "1:2", "value": 1}, "template": {"timestamp": "1:2", "value": "Blank"}},
+          {"id": "p3", "template": {"timestamp": "1:2", "value": "Blank"}}
+        ]}}
+        """
 
     let layout = try PageOrder.layout(from: Data(content.utf8))
 
@@ -31,6 +34,8 @@ func redirTellsInsertedPagesApart() throws {
     #expect(layout.pages.map(\.redir) == [0, 1, nil])
 }
 
+/// Parses the flat form `{"pages": [...], "redirectionPageMap": [0, 1, 2]}` and expects page i to
+/// take original page i as its `redir`.
 @Test("The flat form maps pages by position")
 func flatRedirectionMapIsRead() throws {
     // A one-page document carries this shape instead
@@ -43,6 +48,8 @@ func flatRedirectionMapIsRead() throws {
     #expect(layout.pages.map(\.redir) == [0, 1, 2])
 }
 
+/// Parses a flat `.content` that has a page list but no `redirectionPageMap` and expects the single
+/// page's `redir` to be nil.
 @Test("Without a map the flat form claims no page of the original")
 func flatFormWithoutMapHasNoRedirection() throws {
     let layout = try PageOrder.layout(from: Data(#"{"pages": ["p0"]}"#.utf8))
@@ -52,6 +59,8 @@ func flatFormWithoutMapHasNoRedirection() throws {
     #expect(layout.pages.map(\.redir) == [nil])
 }
 
+/// Maps the 1404x1872 and 820x1458 canvases to sheets and expects about 445.6x594.1 points and
+/// 260x463 points, one size per tablet model.
 @Test("An inserted page is sized from the panel it was made on")
 func insertedPageKeepsItsDeviceSheet() {
     // Both numbers come from the same source: the scene block of the page's own `.rm`
@@ -70,6 +79,8 @@ func insertedPageKeepsItsDeviceSheet() {
     #expect(abs(move.height - 463) < 1)
 }
 
+/// Converts a 612x792 sheet to units, expects a width between 1900 and 1950, and expects
+/// multiplying by `Calibration.pointsPerUnit` to give 612 and 792 back.
 @Test("Points and units are one measurement read two ways")
 func unitsRoundTrip() {
     let sheet = CGSize(width: 612, height: 792)
@@ -88,6 +99,7 @@ func unitsRoundTrip() {
 /// US Letter, the format the overflow is shown on.
 private let letter = CGRect(x: 0, y: 0, width: 612, height: 792)
 
+/// A page with a stroke from `left` to `right` across the sheet, so it may run off either edge.
 private func marks(from left: Double, to right: Double) -> RMPage {
     RMPage(
         strokes: [
@@ -105,6 +117,8 @@ private func marks(from left: Double, to right: Double) -> RMPage {
     )
 }
 
+/// Measures marks from 0 to 100 on a US Letter sheet and expects the box to equal the letter
+/// rectangle unchanged.
 @Test("A page whose marks stay on it is shown as the page it was")
 func boxHoldsWhenNothingRunsOffTheSheet() {
     let units = AnnotationGeometry.units(of: letter.size)
@@ -125,6 +139,8 @@ func boxHoldsWhenNothingRunsOffTheSheet() {
     #expect(abs(box.height - letter.height) < 0.01)
 }
 
+/// Draws marks about 615 units past the left edge and 735 past the right of Letter and expects the
+/// box to reach x = -207.95 and 858.65 while its y range and height stay the page's.
 @Test("A page written in the margins is shown wider, as the tablet shows it")
 func boxGrowsAroundMarksWrittenOffTheSheet() {
     let units = AnnotationGeometry.units(of: letter.size)
@@ -146,6 +162,8 @@ func boxGrowsAroundMarksWrittenOffTheSheet() {
     #expect(abs(box.height - letter.height) < 0.01, "so the height is the page's own")
 }
 
+/// Repeats the left overflow on a Letter rectangle at (20, 30) and expects the box to start 207.95
+/// points left of x = 20, with its right and bottom edges unchanged.
 @Test("A page that does not stand at the origin grows around where it stands")
 func boxFollowsASheetWithAnOffsetOrigin() {
     // The overlay hands over the page's own media box, and a scanner's page
@@ -199,7 +217,8 @@ private func importedPage(sheet: CGSize, square: CGRect) throws -> (URL, CGPDFPa
 /// origin — mixing the two up is what made a throwaway probe agree with a
 /// wrong fix.
 private func darkPixels(of page: CGPDFPage, in rectangle: CGRect) throws -> Int {
-    let width = Int(rectangle.width), height = Int(rectangle.height)
+    let width = Int(rectangle.width)
+    let height = Int(rectangle.height)
     let context = try #require(
         CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8,
@@ -215,6 +234,8 @@ private func darkPixels(of page: CGPDFPage, in rectangle: CGRect) throws -> Int 
     return stride(from: 0, to: width * height * 4, by: 4).count { Int(buffer[$0]) < 200 }
 }
 
+/// Redraws an imported 612x792 page with marks far off both side edges and expects the output page
+/// to keep the source's sheet while the marks sit on it in the widened box.
 @Test("Marks written in the margins are on the page, and the sheet has not moved")
 func drawnPageKeepsTheImportedSheetWhereItWas() throws {
     let sheet = CGSize(width: 612, height: 792)
@@ -226,6 +247,7 @@ func drawnPageKeepsTheImportedSheetWhereItWas() throws {
     let page = marks(from: -units.width / 2 - 615, to: units.width / 2 + 735)
 
     let url = try drawnPage(source: source, marks: page, sheet: sheet)
+
     defer {
         try? FileManager.default.removeItem(at: imported)
         try? FileManager.default.removeItem(at: url)
@@ -253,6 +275,8 @@ func drawnPageKeepsTheImportedSheetWhereItWas() throws {
     )
 }
 
+/// Redraws an imported 612x792 page whose marks stay within it and expects the output page to have
+/// the same media box as the source.
 @Test("A page nobody wrote in the margins of comes out the size it went in at")
 func drawnPageWithoutOverflowKeepsItsSheet() throws {
     let sheet = CGSize(width: 612, height: 792)
@@ -260,6 +284,7 @@ func drawnPageWithoutOverflowKeepsItsSheet() throws {
     let (imported, source) = try importedPage(sheet: sheet, square: square)
 
     let url = try drawnPage(source: source, marks: marks(from: 0, to: 100), sheet: sheet)
+
     defer {
         try? FileManager.default.removeItem(at: imported)
         try? FileManager.default.removeItem(at: url)
@@ -276,10 +301,10 @@ func drawnPageWithoutOverflowKeepsItsSheet() throws {
     #expect(try darkPixels(of: drawn, in: square) > 1000)
 }
 
-// Hiding the source PDF is the user's own edit, written into the scene info
-// block of the page. Drawing the page anyway shows what they put away — the
-// marks have to come out on a blank sheet of the same size, as the tablet
-// shows them.
+/// Hiding the source PDF is the user's own edit, written into the scene info
+/// block of the page. Drawing the page anyway shows what they put away — the
+/// marks have to come out on a blank sheet of the same size, as the tablet
+/// shows them.
 @Test("A hidden source page is left out, and the sheet keeps its size")
 func hiddenSourcePageIsNotDrawn() throws {
     let sheet = CGSize(width: 612, height: 792)
@@ -302,6 +327,7 @@ func hiddenSourcePageIsNotDrawn() throws {
     )
 
     let url = try drawnPage(source: source, marks: hidden, sheet: sheet)
+
     defer {
         try? FileManager.default.removeItem(at: imported)
         try? FileManager.default.removeItem(at: url)
@@ -311,8 +337,9 @@ func hiddenSourcePageIsNotDrawn() throws {
     let document = try #require(CGPDFDocument(provider))
     let drawn = try #require(document.page(at: 1))
 
-    #expect(abs(drawn.getBoxRect(.mediaBox).width - sheet.width) < 0.01,
-            "hiding changes what is drawn, not the geometry")
+    #expect(
+        abs(drawn.getBoxRect(.mediaBox).width - sheet.width) < 0.01,
+        "hiding changes what is drawn, not the geometry")
     #expect(try darkPixels(of: drawn, in: square) == 0, "the imported page is not on the sheet")
     // The marks still are — the only dark thing left on the sheet.
     #expect(
@@ -346,9 +373,9 @@ private func testPNG(size: Int = 8) throws -> Data {
     return data as Data
 }
 
-// A capture is the page: the tablet rasterises everything it grabs, and a
-// page of captures carries not one stroke. Without the image items read, such
-// a page would come out blank.
+/// A capture is the page: the tablet rasterises everything it grabs, and a
+/// page of captures carries not one stroke. Without the image items read, such
+/// a page would come out blank.
 @Test("An image is drawn inside its quad and the right way up")
 func imageIsDrawnInItsQuad() throws {
     let sheet = CGSize(width: 612, height: 792)
@@ -379,6 +406,7 @@ func imageIsDrawnInItsQuad() throws {
         source: nil, marks: quad, sheet: sheet, into: context, images: PageRenderer.PageImages(bytes: assets)
     )
     context.closePDF()
+
     defer { try? FileManager.default.removeItem(at: url) }
 
     let provider = try #require(CGDataProvider(url: url as CFURL))
@@ -388,12 +416,15 @@ func imageIsDrawnInItsQuad() throws {
     // The quad in points: x 274…338, y 665…729 (PDF counts y up). The image
     // top (v = 0) is the black half and stands at the page's smaller y —
     // the higher PDF y.
-    #expect(try darkPixels(of: drawn, in: CGRect(x: 280, y: 706, width: 50, height: 18)) > 0,
-            "the top half is black and lands at the top")
-    #expect(try darkPixels(of: drawn, in: CGRect(x: 280, y: 670, width: 50, height: 18)) == 0,
-            "the bottom half is white")
-    #expect(try darkPixels(of: drawn, in: CGRect(x: 10, y: 10, width: 60, height: 60)) == 0,
-            "nothing outside the quad")
+    #expect(
+        try darkPixels(of: drawn, in: CGRect(x: 280, y: 706, width: 50, height: 18)) > 0,
+        "the top half is black and lands at the top")
+    #expect(
+        try darkPixels(of: drawn, in: CGRect(x: 280, y: 670, width: 50, height: 18)) == 0,
+        "the bottom half is white")
+    #expect(
+        try darkPixels(of: drawn, in: CGRect(x: 10, y: 10, width: 60, height: 60)) == 0,
+        "nothing outside the quad")
 }
 
 /// A PNG of noise, and a large one for its byte count: the header patch below
@@ -409,12 +440,14 @@ private func noisePNG(size: Int) throws -> Data {
     )
     let buffer = try #require(context.data).bindMemory(to: UInt8.self, capacity: size * size * 4)
     var state: UInt64 = 0x2545_F491_4F6C_DD1D
+
     for index in 0..<(size * size * 4) {
         state ^= state << 13
         state ^= state >> 7
         state ^= state << 17
         buffer[index] = UInt8(state & 0xFF)
     }
+
     let image = try #require(context.makeImage())
     let data = NSMutableData()
     let destination = try #require(
@@ -433,27 +466,37 @@ private func noisePNG(size: Int) throws -> Data {
 /// ceiling exists to prevent.
 private func declaring(_ png: Data, width: UInt32, height: UInt32) -> Data {
     var bytes = [UInt8](png)
+
     // IHDR: eight bytes of signature, a four-byte length, the four-byte type,
     // then the width and the height, big-endian.
     for (offset, shift) in [24, 16, 8, 0].enumerated() {
         bytes[16 + offset] = UInt8((width >> UInt32(shift)) & 0xFF)
         bytes[20 + offset] = UInt8((height >> UInt32(shift)) & 0xFF)
     }
+
     // The chunk's CRC covers its type and its data, and a PNG reader that
     // finds a stale one stops there — which would refuse the file for the
     // wrong reason and let this test pass without touching the ceiling.
     var table = [UInt32](repeating: 0, count: 256)
+
     for index in 0..<256 {
         var value = UInt32(index)
+
         for _ in 0..<8 { value = value & 1 != 0 ? 0xEDB8_8320 ^ (value >> 1) : value >> 1 }
+
         table[index] = value
     }
+
     var crc: UInt32 = 0xFFFF_FFFF
+
     for byte in bytes[12..<29] { crc = table[Int((crc ^ UInt32(byte)) & 0xFF)] ^ (crc >> 8) }
+
     crc ^= 0xFFFF_FFFF
+
     for (offset, shift) in [24, 16, 8, 0].enumerated() {
         bytes[29 + offset] = UInt8((crc >> UInt32(shift)) & 0xFF)
     }
+
     return Data(bytes)
 }
 
@@ -477,6 +520,7 @@ private func pageShowingAnImage(named file: String) -> RMPage {
     )
 }
 
+/// The dark pixels the page showing `file` draws, as a count, with `assets` as its attachments.
 private func inkOfPageShowing(_ assets: [String: Data], file: String) throws -> Int {
     let sheet = CGSize(width: 612, height: 792)
     let url = FileManager.default.temporaryDirectory
@@ -491,6 +535,7 @@ private func inkOfPageShowing(_ assets: [String: Data], file: String) throws -> 
         images: PageRenderer.PageImages(bytes: assets)
     )
     context.closePDF()
+
     defer { try? FileManager.default.removeItem(at: url) }
 
     let provider = try #require(CGDataProvider(url: url as CFURL))
@@ -500,11 +545,11 @@ private func inkOfPageShowing(_ assets: [String: Data], file: String) throws -> 
     return try darkPixels(of: drawn, in: CGRect(x: 274, y: 665, width: 64, height: 64))
 }
 
-// Compression is why there is a ceiling at all: a few tens of kilobytes of
-// header can claim a picture that costs gigabytes to unpack, and the drawing
-// may run in a process that is killed for memory long before that. So one
-// attachment would take the whole render down rather than leave a hole on
-// one page.
+/// Compression is why there is a ceiling at all: a few tens of kilobytes of
+/// header can claim a picture that costs gigabytes to unpack, and the drawing
+/// may run in a process that is killed for memory long before that. So one
+/// attachment would take the whole render down rather than leave a hole on
+/// one page.
 @Test("An image past the ceiling leaves a hole, and an ordinary one still draws")
 func anOversizedImageIsRefusedRatherThanUnpacked() throws {
     let ordinary = try noisePNG(size: 128)
@@ -534,9 +579,9 @@ func anOversizedImageIsRefusedRatherThanUnpacked() throws {
     )
 }
 
-// The pixel ceiling guards the unpacking; this one guards the holding.
-// Attachments are gathered into a dictionary before a single page is drawn, so
-// what has to fit is their sum rather than each on its own.
+/// The pixel ceiling guards the unpacking; this one guards the holding.
+/// Attachments are gathered into a dictionary before a single page is drawn, so
+/// what has to fit is their sum rather than each on its own.
 @Test("The two ceilings are known ones, and they are not the same number")
 func theImageCeilingsAreWhatTheyWereMeasuredAt() {
     // 64 megapixels is around 256 MB unpacked and about sixteen times the
@@ -549,9 +594,13 @@ func theImageCeilingsAreWhatTheyWereMeasuredAt() {
 
 /// One rectangle of a marker, in the order the block writes them.
 struct GlyphRect {
+    /// The left edge.
     var x: Double
+    /// The top edge.
     var y: Double
+    /// The width.
     var width: Double
+    /// The height.
     var height: Double
 }
 
@@ -563,45 +612,64 @@ struct GlyphRect {
 func glyphPage(rectangles: [GlyphRect], colorID: UInt32, text: String = "marked words") -> Data {
     var body = Data()
     func tag(_ index: Int, _ kind: UInt8) { body.append(UInt8(index << 4) | kind) }
-    func crdt(_ index: Int) { tag(index, 0xF); body.append(0); body.append(0) }
+    func crdt(_ index: Int) {
+        tag(index, 0xF)
+        body.append(0)
+        body.append(0)
+    }
     func uint32(_ value: UInt32) { withUnsafeBytes(of: value.littleEndian) { body.append(contentsOf: $0) } }
 
-    crdt(1); crdt(2); crdt(3); crdt(4)          // parent, item, left, right
-    tag(5, 0x4); uint32(0)                       // deleted length
+    crdt(1)
+    crdt(2)
+    crdt(3)
+    crdt(4)  // parent, item, left, right
+    tag(5, 0x4)
+    uint32(0)  // deleted length
 
     var value = Data()
+
     do {
         var inner = Data()
         func itag(_ index: Int, _ kind: UInt8) { inner.append(UInt8(index << 4) | kind) }
-        inner.append(0x02)                       // value type
-        itag(4, 0x4); withUnsafeBytes(of: colorID.littleEndian) { inner.append(contentsOf: $0) }
+        inner.append(0x02)  // value type
+        itag(4, 0x4)
+        withUnsafeBytes(of: colorID.littleEndian) { inner.append(contentsOf: $0) }
         let words = Array(text.utf8)
         // The string as the tablet writes one: a count of characters, an
         // encoding marker, then the bytes.
-        itag(5, 0xC); withUnsafeBytes(of: UInt32(words.count + 2).littleEndian) { inner.append(contentsOf: $0) }
+        itag(5, 0xC)
+        withUnsafeBytes(of: UInt32(words.count + 2).littleEndian) { inner.append(contentsOf: $0) }
         inner.append(UInt8(words.count))
         inner.append(0x01)
         inner.append(contentsOf: words)
         var rects = Data()
-        rects.append(UInt8(rectangles.count))    // varuint count
+        rects.append(UInt8(rectangles.count))  // varuint count
+
         for rectangle in rectangles {
             for component in [rectangle.x, rectangle.y, rectangle.width, rectangle.height] {
                 withUnsafeBytes(of: component.bitPattern.littleEndian) { rects.append(contentsOf: $0) }
             }
         }
-        itag(6, 0xC); withUnsafeBytes(of: UInt32(rects.count).littleEndian) { inner.append(contentsOf: $0) }
+
+        itag(6, 0xC)
+        withUnsafeBytes(of: UInt32(rects.count).littleEndian) { inner.append(contentsOf: $0) }
         inner.append(rects)
         value = inner
     }
-    tag(6, 0xC); uint32(UInt32(value.count)); body.append(value)
+
+    tag(6, 0xC)
+    uint32(UInt32(value.count))
+    body.append(value)
 
     var file = Data(RMParser.header.utf8)
     withUnsafeBytes(of: UInt32(body.count).littleEndian) { file.append(contentsOf: $0) }
-    file.append(contentsOf: [0, 1, 1, 0x03])     // unknown, min, current, type
+    file.append(contentsOf: [0, 1, 1, 0x03])  // unknown, min, current, type
     file.append(body)
     return file
 }
 
+/// Parses a page with a glyph block of two rectangles and colour id 3 and no strokes, and expects
+/// the highlight to come from those rectangles.
 @Test("The marker is read from the glyph block, not from the strokes")
 func glyphBlockCarriesTheHighlight() throws {
     // On a live page, the stroke recorded beside a
@@ -628,6 +696,8 @@ func glyphBlockCarriesTheHighlight() throws {
     #expect(highlight.text == "marked words")
 }
 
+/// Builds a highlight with an opaque black ARGB and one with 0xFFFF8800: the black one falls back
+/// to the pen's text-highlight yellow and the orange one keeps red 1 and green 0.533.
 @Test("An opaque black in the colour field is not a colour")
 func blackHighlightColourIsIgnored() {
     // A live yellow highlight carries `argb = ff000000`. Believe it and the
@@ -639,6 +709,8 @@ func blackHighlightColourIsIgnored() {
     #expect(abs(real.rgb.red - 1) < 0.01 && abs(real.rgb.green - 0.533) < 0.01)
 }
 
+/// Compares `PenColor.yellow.textHighlightRGB` with `PenColor.yellow.rgb` and expects them to
+/// differ, the highlight having more blue.
 @Test("The marker's yellow is not the pen's yellow")
 func highlightYellowDiffersFromThePen() {
     // The pen's is a stroke colour: multiplied over text it comes out
@@ -647,6 +719,8 @@ func highlightYellowDiffersFromThePen() {
     #expect(PenColor.yellow.textHighlightRGB.blue > PenColor.yellow.rgb.blue)
 }
 
+/// Reads `PenColor.yellow.highlightRGB` and expects 254, 253 and 96 over 255, a blue different from
+/// the text highlight's, and a green highlighter more than 1.3 times the pen's green.
 @Test("A highlight over text and a stroke of the highlighter are different yellows")
 func highlighterYellowIsNotTheMultipliedYellow() {
     // Two ways of laying colour down, two colours. Over text the band
@@ -663,9 +737,9 @@ func highlighterYellowIsNotTheMultipliedYellow() {
     #expect(PenColor.green.highlightRGB.green > PenColor.green.rgb.green * 1.3)
 }
 
-// The pen's nine — read off the tablet's export and
-// shared by seven tools, the marker included. These indexes carry no `argb`,
-// so the table is the only thing saying what colour they are.
+/// The pen's nine — read off the tablet's export and
+/// shared by seven tools, the marker included. These indexes carry no `argb`,
+/// so the table is the only thing saying what colour they are.
 @Test("The pen palette matches the tablet's export byte for byte")
 func penPaletteMatchesTheMeasuredExport() {
     let measured: [(PenColor, (Double, Double, Double))] = [
@@ -679,12 +753,14 @@ func penPaletteMatchesTheMeasuredExport() {
         (.cyan, (116, 210, 232)),
         (.magenta, (192, 127, 210)),
     ]
+
     for (color, bytes) in measured {
         let rgb = color.rgb
         #expect(abs(rgb.red - bytes.0 / 255) < 0.001, "\(color) red")
         #expect(abs(rgb.green - bytes.1 / 255) < 0.001, "\(color) green")
         #expect(abs(rgb.blue - bytes.2 / 255) < 0.001, "\(color) blue")
     }
+
     // The pairs are distinct: 4 and 3 are the highlighter's indexes, and
     // their pen values are not the tablet's 10 and 13.
     #expect(PenColor.green.rgb != PenColor.green2.rgb)

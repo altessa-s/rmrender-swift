@@ -4,10 +4,11 @@
 
 import CoreGraphics
 import Foundation
-import RMMarks
 import RMLines
-@testable import RMRender
+import RMMarks
 import Testing
+
+@testable import RMRender
 
 // Where the marker went, answered in fractions of the page as drawn. Every
 // test here puts the answer against the pixels of the very bitmap a reading
@@ -52,26 +53,43 @@ private func written(from left: Float, to right: Float, at depth: Float) -> Stro
 /// from its top left. Colour rather than darkness: the pen is black and the
 /// marker is not, so this finds the band and nothing else.
 private func colouredBox(of image: CGImage) -> PageBox? {
-    let width = image.width, height = image.height
-    guard let context = CGContext(
-        data: nil, width: width, height: height, bitsPerComponent: 8,
-        bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
-        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-    ) else { return nil }
+    let width = image.width
+    let height = image.height
+    guard
+        let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )
+    else { return nil }
     context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+
     guard let data = context.data else { return nil }
+
     let pixels = data.bindMemory(to: UInt8.self, capacity: width * height * 4)
-    var left = width, right = -1, top = height, bottom = -1
+    var left = width
+    var right = -1
+    var top = height
+    var bottom = -1
+
     for y in 0..<height {
         for x in 0..<width {
             let offset = (y * width + x) * 4
-            let red = Int(pixels[offset]), green = Int(pixels[offset + 1]), blue = Int(pixels[offset + 2])
+            let red = Int(pixels[offset])
+            let green = Int(pixels[offset + 1])
+            let blue = Int(pixels[offset + 2])
+
             guard max(red, max(green, blue)) - min(red, min(green, blue)) > 40 else { continue }
-            left = min(left, x); right = max(right, x)
-            top = min(top, y); bottom = max(bottom, y)
+
+            left = min(left, x)
+            right = max(right, x)
+            top = min(top, y)
+            bottom = max(bottom, y)
         }
     }
+
     guard right >= 0 else { return nil }
+
     return PageBox(
         x0: Double(left) / Double(width), y0: Double(top) / Double(height),
         x1: Double(right + 1) / Double(width), y1: Double(bottom + 1) / Double(height)
@@ -81,17 +99,24 @@ private func colouredBox(of image: CGImage) -> PageBox? {
 /// How many pixels carry a colour — the mark and nothing else, since the
 /// pen is black.
 private func coloured(_ image: CGImage) -> Int {
-    let width = image.width, height = image.height
-    guard let context = CGContext(
-        data: nil, width: width, height: height, bitsPerComponent: 8,
-        bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
-        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-    ) else { return 0 }
+    let width = image.width
+    let height = image.height
+    guard
+        let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )
+    else { return 0 }
     context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+
     guard let data = context.data else { return 0 }
+
     let pixels = data.bindMemory(to: UInt8.self, capacity: width * height * 4)
     return stride(from: 0, to: width * height * 4, by: 4).count { offset in
-        let red = Int(pixels[offset]), green = Int(pixels[offset + 1]), blue = Int(pixels[offset + 2])
+        let red = Int(pixels[offset])
+        let green = Int(pixels[offset + 1])
+        let blue = Int(pixels[offset + 2])
         return max(red, max(green, blue)) - min(red, min(green, blue)) > 40
     }
 }
@@ -104,6 +129,8 @@ private func apart(_ one: PageBox, _ other: PageBox) -> Double {
     )
 }
 
+/// Gives a page one marker stroke from -50 to 50 and a pen stroke from -75 to 75 at the same height
+/// and expects one band whose box covers the marker's pixels.
 @Test("A band lands on the pixels of the mark it was taken from")
 func bandLandsOnItsOwnPixels() throws {
     let page = RMPage(
@@ -119,6 +146,8 @@ func bandLandsOnItsOwnPixels() throws {
     #expect(apart(band.box, drawn) < 0.002, "band \(band.box) against the pixels \(drawn)")
 }
 
+/// Measures the same marker stroke on a plain page and on one grown by a pen stroke far below and
+/// off the left edge and expects the band to cover the same pixels in both.
 @Test("A band holds its place on a sheet grown by writing past the page")
 func bandHoldsOnAGrownSheet() throws {
     let mark = marked(from: -50, to: 50, at: 100)
@@ -138,6 +167,8 @@ func bandHoldsOnAGrownSheet() throws {
     #expect(apart(onGrown.box, drawn) < 0.002, "band \(onGrown.box) against the pixels \(drawn)")
 }
 
+/// Gives a marker stroke from a quarter of the units width left of the centre to a quarter right,
+/// on a 612x792 sheet, and expects the band at the matching pixels of the flattened page.
 @Test("A band lands on its pixels of a page marked over an imported PDF")
 func bandLandsOnTheFlattenedPage() throws {
     let sheet = CGSize(width: 612, height: 792)
@@ -152,7 +183,9 @@ func bandLandsOnTheFlattenedPage() throws {
 
     let url = FileManager.default.temporaryDirectory
         .appending(path: "rmrender-test-\(UUID().uuidString).pdf")
+
     defer { try? FileManager.default.removeItem(at: url) }
+
     var box = CGRect(origin: .zero, size: sheet)
     let context = try #require(CGContext(url as CFURL, mediaBox: &box, nil))
     AnnotatedPDFRenderer.drawPage(source: nil, marks: page, sheet: sheet, into: context)
@@ -180,12 +213,15 @@ func bandLandsOnTheFlattenedPage() throws {
     #expect(apart(band.box, drawn) < 0.004, "band \(band.box) against the pixels \(drawn)")
 }
 
+/// Gives a page with only a pen stroke and expects `bands(of:pageSize:)` to be empty.
 @Test("A page with no marker has no bands, and the pen is not one")
 func penIsNotAMark() {
     let page = RMPage(strokes: [written(from: -75, to: 75, at: 100)], skippedBlocks: 0)
     #expect(PageMarks.bands(of: page, pageSize: canvas).isEmpty)
 }
 
+/// Gives a page two marker strokes each with a pen stroke at the same place and expects the sheet
+/// to hold both blocks' pixels and to record where each block came from.
 @Test("A sheet holds every block's pixels and says where each came from")
 func sheetHoldsItsBlocks() throws {
     let page = RMPage(
@@ -209,7 +245,8 @@ func sheetHoldsItsBlocks() throws {
     #expect(coloured(sheet.picture) == coloured(picture))
     // The strips stand apart, in the order the blocks were given, and each
     // says where on the page it came from.
-    let first = try #require(sheet.strips.first), last = try #require(sheet.strips.last)
+    let first = try #require(sheet.strips.first)
+    let last = try #require(sheet.strips.last)
     #expect(first.inSheet.y1 <= last.inSheet.y0, "a rule stands between them")
     #expect(first.onPage == bands[0].box && last.onPage == bands[1].box)
     // A box read inside a strip comes back to the page: the whole of the
@@ -218,6 +255,8 @@ func sheetHoldsItsBlocks() throws {
     #expect(whole == first.onPage)
 }
 
+/// Pads a band at (0.4, 0.5, 0.6, 0.6) and expects 0.06 more above and below and 0.12 at each side,
+/// and a band at the page corner not to pass 0.
 @Test("A band's air is a share of its height, twice that at the sides, and never off the page")
 func airAroundABand() {
     let band = PageBox(x0: 0.4, y0: 0.5, x1: 0.6, y1: 0.6)
@@ -229,6 +268,8 @@ func airAroundABand() {
     #expect(edge.x0 == 0 && edge.y0 == 0)
 }
 
+/// Takes a word box inside a strip box, maps it into the strip and back and expects the strip
+/// coordinates 0.25 and 0.2 and the original box within 0.0001.
 @Test("A word read in a strip comes back to the page it was cut from")
 func wordComesBackFromAStrip() {
     // A strip cut out of the middle of a page, and a word in the middle
@@ -244,6 +285,8 @@ func wordComesBackFromAStrip() {
     #expect(abs(back.x0 - word.x0) < 0.0001 && abs(back.y1 - word.y1) < 0.0001)
 }
 
+/// Parses a page whose highlight rectangle is 100 wide by 10 high with the text "под маркером" and
+/// expects the highlight read with that text and a box at the rectangle's page position.
 @Test("A highlight the tablet spelled out comes back with its words and its place")
 func highlightKeepsItsWordsAndPlace() throws {
     // The marker over the text of an imported PDF: no stroke, a glyph
@@ -272,6 +315,7 @@ func highlightKeepsItsWordsAndPlace() throws {
 // to the width the export draws, and moved off its anchor — and neither copy
 // may drop the name.
 
+/// A band measured off a stroke carries the stroke's item name, `2:117`.
 @Test func aBandNamesTheStrokeItWasMeasuredOff() {
     let id = SceneItemID(author: 2, counter: 117)
     let stroke = marked(from: -300, to: 300, at: 400)
@@ -284,6 +328,7 @@ func highlightKeepsItsWordsAndPlace() throws {
     #expect(bands.map(\.item) == ["2:117"])
 }
 
+/// Widening a stroke to its drawn width, or moving it off its anchor, keeps its item.
 @Test func theCopiesOfAStrokeKeepItsName() {
     let id = SceneItemID(author: 1, counter: 42)
     let stroke = Stroke(
@@ -294,6 +339,7 @@ func highlightKeepsItsWordsAndPlace() throws {
     #expect(stroke.placed(x: 10, y: 20).id == id)
 }
 
+/// A highlight's band carries its item name, `2:9`.
 @Test func aSpelledHighlightNamesItsItem() {
     let highlight = Highlight(
         rectangles: [CGRect(x: -200, y: 300, width: 400, height: 40)],

@@ -4,8 +4,9 @@
 
 import CoreGraphics
 import Foundation
-@testable import RMRender
 import Testing
+
+@testable import RMRender
 
 // The templates the package carries: that every name a tablet page uses
 // resolves, that each one draws, and that the ruled ones measure as they say.
@@ -45,8 +46,11 @@ private func isTiled(_ template: Template, named name: String) -> Bool {
     template.categories?.contains("Grids") == true || name == "Isometric"
 }
 
+/// A store over the bundled templates.
 private let bundled = TemplateStore(source: BundledTemplates())
 
+/// Expects 65 tablet names, the bundled source to list exactly those sorted, and `template(named:)`
+/// to resolve every one.
 @Test("The bundled set answers to every name a tablet page uses, and to no other")
 func bundledSetCoversTheTabletNames() {
     #expect(tabletNames.count == 65)
@@ -56,11 +60,14 @@ func bundledSetCoversTheTabletNames() {
     }
 }
 
+/// Expects `TemplateStore.defaultSource` to be a `BundledTemplates` before any source is installed.
 @Test("The renderer draws from the bundled set until the host installs another source")
 func sharedStoreDefaultsToTheBundledSet() {
     #expect(TemplateStore.defaultSource is BundledTemplates)
 }
 
+/// Loads every tablet name and expects `isLandscape` to be true exactly for names that start with
+/// "LS ".
 @Test("A template's orientation follows its name")
 func bundledOrientationFollowsTheName() throws {
     for name in tabletNames {
@@ -69,9 +76,12 @@ func bundledOrientationFollowsTheName() throws {
     }
 }
 
+/// Reads each bundled file as JSON and expects no `author` key and no mention of "remarkable"
+/// anywhere in the text.
 @Test("No bundled file names an author or the tablet's maker")
 func bundledTemplatesAreOurs() throws {
     let source = BundledTemplates()
+
     for name in tabletNames {
         let data = try #require(source.templateData(named: name))
         let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -81,21 +91,26 @@ func bundledTemplatesAreOurs() throws {
     }
 }
 
+/// Draws each bundled template on the tablet and compact sheets, swapped for landscape, into a
+/// canvas padded by 40 on each side, and expects no reported problem and no ink in the padding.
 @Test(
     "Every bundled template draws, cleanly and within the sheet, on tablet and compact sheets",
     arguments: tabletNames
 )
 func everyBundledTemplateDraws(name: String) throws {
     let template = try #require(bundled.template(named: name), "\(name) did not load")
+
     for sheet in sheets + compactSheets {
         // Drawn on the canvas it was written for: landscape on the turned sheet.
         let size = template.isLandscape ? CGSize(width: sheet.height, height: sheet.width) : sheet
-        let width = Int(size.width), height = Int(size.height)
+        let width = Int(size.width)
+        let height = Int(size.height)
 
         // A margin of bitmap all round the sheet, so that anything drawn past
         // its edges lands somewhere it can be seen.
         let pad = 40
-        let fullWidth = width + 2 * pad, fullHeight = height + 2 * pad
+        let fullWidth = width + 2 * pad
+        let fullHeight = height + 2 * pad
         let (context, pixels) = try probeCanvas(width: fullWidth, height: fullHeight)
         context.translateBy(x: CGFloat(pad), y: CGFloat(pad))
         let problems = TemplateRenderer.drawReportingProblems(template, in: context, size: size)
@@ -105,11 +120,13 @@ func everyBundledTemplateDraws(name: String) throws {
 
         func inked(columns: Range<Int>) -> Int {
             var count = 0
+
             for row in pad..<(pad + height) {
                 for column in columns where pixels[row * fullWidth + column] < 250 {
                     count += 1
                 }
             }
+
             return count
         }
         let inside = inked(columns: pad..<(pad + width))
@@ -120,6 +137,7 @@ func everyBundledTemplateDraws(name: String) throws {
         let slack = 2
         let pastRight = inked(columns: (pad + width + slack)..<fullWidth)
         let pastLeft = inked(columns: 0..<(pad - slack))
+
         if isTiled(template, named: name) {
             // Cut by the page: it has to carry on to the right-hand edge, not
             // stop short of it — ink within one cell of the edge, and the
@@ -141,11 +159,13 @@ private func constants(of template: Template, on size: CGSize) throws -> [String
         "paperOriginX": (size.width - size.height) / 2,
         "paperOriginY": 0,
     ]
+
     for pair in template.constants ?? [] {
         for (name, value) in pair {
             environment[name] = try value.resolved(in: environment)
         }
     }
+
     return environment
 }
 
@@ -160,6 +180,9 @@ private let ruledNames: Set<String> = [
     "P Dots S", "P Dots large",
 ]
 
+/// Measures the ruled templates on one sheet and expects the same set of names, and for each a
+/// pitch within 0.3 of its declared `pitch` constant and its first rule on a multiple of the pitch
+/// below `top`.
 @Test("The bundled ruled templates measure at the spacing they declare", arguments: sheets)
 func bundledRulingsMatchTheirDeclaredSpacing(sheet: CGSize) throws {
     let offered = bundled.ruledTemplates(pageSize: sheet)
@@ -187,13 +210,18 @@ func bundledRulingsMatchTheirDeclaredSpacing(sheet: CGSize) throws {
     }
 }
 
+/// Layers a source that lists "P Lines medium" with its own JSON over the bundled set and expects
+/// that name to read the override while "Host Only" appears once in the list.
 @Test("Layered sources answer from the first layer that has the name")
 func layeredSourcesPreferTheFirstLayer() throws {
     struct Override: TemplateSource {
+        /// The JSON of the template the override supplies.
         static let json = """
-        {"name": "Override", "orientation": "portrait", "categories": ["Lines"], "items": []}
-        """
+            {"name": "Override", "orientation": "portrait", "categories": ["Lines"], "items": []}
+            """
+        /// The names the override supplies: one the bundle has too and one it lacks.
         func templateNames() -> [String] { ["P Lines medium", "Host Only"] }
+        /// The override's JSON for each name it lists, and `nil` for any other.
         func templateData(named name: String) -> Data? {
             templateNames().contains(name) ? Data(Self.json.utf8) : nil
         }

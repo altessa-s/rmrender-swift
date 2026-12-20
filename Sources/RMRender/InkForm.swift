@@ -29,10 +29,13 @@ import Foundation
 struct InkForm: Sendable {
     /// The dimensions a mask is drawn with.
     struct Size: Sendable, Equatable {
+        /// The width of the ink form in pixels.
         let width: Int
+        /// The height of the ink form in pixels.
         let height: Int
     }
 
+    /// The prepared ink the form draws.
     let ink: PreparedInk
     /// What each of `ink.masks` is drawn with: the dimensions `masks` gave
     /// it (`InkMaskLedger`), as `InkUpdate.append` gives them.

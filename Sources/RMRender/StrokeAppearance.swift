@@ -11,10 +11,10 @@ import RMLines
 /// reading a file reach into drawing one. Every one of them needs the
 /// palette and the tool behaviour, both matched to exported PDFs. The file says which tool and which colour index; what that
 /// comes out as belongs here.
-public extension Stroke {
+extension Stroke {
     /// The colour to draw with: the explicit one from the file, otherwise the
     /// palette index — read as the tool itself reads it.
-    var rgb: (red: Double, green: Double, blue: Double) {
+    public var rgb: (red: Double, green: Double, blue: Double) {
         if let argb {
             return (
                 red: Double((argb >> 16) & 0xFF) / 255,
@@ -22,6 +22,7 @@ public extension Stroke {
                 blue: Double(argb & 0xFF) / 255
             )
         }
+
         // The highlighter has a palette of its own on the same indexes — the
         // marker does not: it draws with the pen's palette, opaquely.
         // Answering the highlighter with the pen's palette would put a green
@@ -32,7 +33,7 @@ public extension Stroke {
     /// How the stroke is laid over what is under it. A stroke of an unknown
     /// tool is drawn plainly: covering the page is the reversible mistake,
     /// darkening it is not.
-    var blend: StrokeBlend { tool?.blend ?? .normal }
+    public var blend: StrokeBlend { tool?.blend ?? .normal }
 
     /// How opaque the stroke is.
     ///
@@ -47,17 +48,20 @@ public extension Stroke {
     /// that was drawn is meant to be seen, and this field is known to arrive
     /// empty — a highlight over the text of a PDF carries `ff000000`, black
     /// and opaque, where the band is yellow.
-    var alpha: Double {
+    public var alpha: Double {
         if let argb {
             let value = Double((argb >> 24) & 0xFF) / 255
+
             if value > 0 { return value }
         }
+
         // Index 8 sets not only a colour but an opacity: with the
         // highlighter it draws black at a quarter, which over white paper
         // reads as grey — hence the name `grayOverlap`. Taking the colour
         // without the opacity would put solid black where an export gives
         // light grey.
         if blend.darkens, color == .grayOverlap { return InkScale.faintAlpha }
+
         return blend.alpha
     }
 
@@ -66,17 +70,17 @@ public extension Stroke {
     /// The tool decides, as it does in an export. An unknown tool falls back
     /// to its widths: a contour is what a changing width needs, and a stroked
     /// line is cheaper for one that does not change.
-    var isStroked: Bool { tool?.isStroked ?? !hasVaryingWidth }
+    public var isStroked: Bool { tool?.isStroked ?? !hasVaryingWidth }
 
     /// Whether the ink is laid solid or broken into grain, and which grain.
     /// A tool we have never seen draws solid: grain is a fact about a tool
     /// that was measured, not a default.
-    var grain: StrokeGrain { tool?.grain ?? .solid }
+    public var grain: StrokeGrain { tool?.grain ?? .solid }
 }
 
 /// The same for a band of text highlight: the file's own colour when it holds
 /// one, the palette matched to exported PDFs otherwise.
-public extension Highlight {
+extension Highlight {
     /// The colour to draw with.
     ///
     /// The explicit field is taken only when it holds a colour: a yellow
@@ -84,7 +88,7 @@ public extension Highlight {
     /// `argb = ff000000` — opaque black — while an exported PDF paints it
     /// yellow. Trusting that field would multiply the page by
     /// black and blot out everything under the band.
-    var rgb: (red: Double, green: Double, blue: Double) {
+    public var rgb: (red: Double, green: Double, blue: Double) {
         if let argb, argb & 0x00FF_FFFF != 0 {
             return (
                 red: Double((argb >> 16) & 0xFF) / 255,
@@ -92,6 +96,7 @@ public extension Highlight {
                 blue: Double(argb & 0xFF) / 255
             )
         }
+
         return color.textHighlightRGB
     }
 }

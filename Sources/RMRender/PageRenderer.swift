@@ -5,8 +5,8 @@
 import CoreGraphics
 import CoreText
 import Foundation
-import RMMarks
 import RMLines
+import RMMarks
 
 /// Drawing parsed pages into a PDF.
 ///
@@ -40,10 +40,11 @@ public enum PageRenderer {
     /// here is a size not declared, and the next one in line has its say.
     static func plausibleCanvas(_ size: CGSize?) -> CGSize? {
         guard let size,
-              size.width.isFinite, size.height.isFinite,
-              size.width > 0, size.height > 0,
-              size.width <= maximumCanvasSide, size.height <= maximumCanvasSide
+            size.width.isFinite, size.height.isFinite,
+            size.width > 0, size.height > 0,
+            size.width <= maximumCanvasSide, size.height <= maximumCanvasSide
         else { return nil }
+
         return size
     }
 
@@ -90,6 +91,7 @@ public enum PageRenderer {
         guard let buffer = CFDataCreateMutable(nil, 0) else {
             throw RenderError.pdfContextUnavailable
         }
+
         try pdf(
             pages: pages, pageSize: pageSize, paper: paper, assets: assets, author: author,
             into: PDFSink(data: buffer)
@@ -159,9 +161,11 @@ public enum PageRenderer {
             page, in: context, pageSize: pageSize, bounds: bounds, images: images, inkOnly: inkOnly, geometry: geometry
         )
         context.restoreGState()
+
         guard let image = context.makeImage() else {
             throw RenderError.bitmapContextUnavailable
         }
+
         return image
     }
 
@@ -174,9 +178,11 @@ public enum PageRenderer {
         let sheet = grownSheet(from: bounds, floor: pageSize, scale: 1)
         let context = try whiteBitmap(sheet: sheet, scale: scale, grayscale: grayscale)
         UnfetchedPlaceholder.draw(on: CGRect(x: 0, y: 0, width: context.width, height: context.height), in: context)
+
         guard let image = context.makeImage() else {
             throw RenderError.bitmapContextUnavailable
         }
+
         return image
     }
 
@@ -186,29 +192,35 @@ public enum PageRenderer {
         // follows the ink, the ink is the file's, and a stroke at y = 1e30
         // makes a height no `Int` holds — a trap, not a failure. A `scale`
         // that is not a number is refused the same way.
-        let wide = (sheet.width * scale).rounded(), high = (sheet.height * scale).rounded()
+        let wide = (sheet.width * scale).rounded()
+        let high = (sheet.height * scale).rounded()
         let ceiling = CGFloat(maximumPagePixels)
+
         guard wide.isFinite, high.isFinite, abs(wide) <= ceiling, abs(high) <= ceiling, wide * high <= ceiling else {
             RMRenderLog.pageError("render: a page of \(wide)×\(high) pixels is past what is drawn")
             throw RenderError.bitmapContextUnavailable
         }
+
         let width = max(1, Int(wide))
         let height = max(1, Int(high))
         // Grey at one byte a pixel where the caller reads ink and no colour:
         // a page of a Paper Pro is 31 MB in RGBA and 8 in grey, and a
         // recogniser holds a whole notebook of them at once.
         let bytesPerRow = width * (grayscale ? 1 : 4)
-        guard let context = CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: bytesPerRow,
-            space: grayscale ? CGColorSpaceCreateDeviceGray() : CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: (grayscale ? CGImageAlphaInfo.none : CGImageAlphaInfo.premultipliedLast).rawValue
-        ) else {
+        guard
+            let context = CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: bytesPerRow,
+                space: grayscale ? CGColorSpaceCreateDeviceGray() : CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: (grayscale ? CGImageAlphaInfo.none : CGImageAlphaInfo.premultipliedLast).rawValue
+            )
+        else {
             throw RenderError.bitmapContextUnavailable
         }
+
         // White sheet: Vision is happier on ink over paper than on ink over
         // transparent black, and a notebook page is white on the tablet.
         if grayscale {
@@ -216,6 +228,7 @@ public enum PageRenderer {
         } else {
             context.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
         }
+
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         return context
     }
@@ -236,10 +249,13 @@ public enum PageRenderer {
         to url: URL
     ) throws {
         let staged = try StagedPDF(for: url)
-        try pdf(pages: pages, pageSize: pageSize, paper: paper, assets: assets, author: author, into: PDFSink(url: staged.url))
+        try pdf(
+            pages: pages, pageSize: pageSize, paper: paper, assets: assets, author: author,
+            into: PDFSink(url: staged.url))
         try staged.install(at: url)
     }
 
+    /// Draws `pages` into `sink` as a PDF.
     private static func pdf(
         pages: [RMPage],
         pageSize: CGSize,
@@ -250,6 +266,7 @@ public enum PageRenderer {
     ) throws {
         let output = try PDFPages(sink: sink, pageSize: pageSize, paper: paper, author: author)
         let images = PageImages(bytes: assets)
+
         // An empty notebook must still produce a file that opens.
         for page in pages.isEmpty ? [RMPage(strokes: [], skippedBlocks: 0)] : pages {
             // A caller may cancel a render it does not need, and drawing is
@@ -259,6 +276,7 @@ public enum PageRenderer {
             try Task.checkCancellation()
             try output.draw(page, images: images)
         }
+
         try output.close()
     }
 
@@ -296,8 +314,11 @@ public enum PageRenderer {
         /// What a page's sheet is worked out from: the same for every page
         /// of the document, and all a page's preparation needs.
         struct Sheets: Sendable {
+            /// The tablet's canvas.
             let pageSize: CGSize
+            /// The paper's size in points.
             let paperSize: CGSize
+            /// The factor from canvas units to points.
             let scale: CGFloat
 
             /// `page` made ready to draw: its sheet measured and its ink
@@ -323,31 +344,44 @@ public enum PageRenderer {
 
         /// A page made ready to draw, by `Sheets.prepare`.
         struct Prepared: Sendable {
+            /// The parsed page.
             let page: RMPage
+            /// The page's content box on its sheet.
             let bounds: CGRect
+            /// The size of the page's sheet.
             let sheet: CGSize
             /// Where CoreGraphics' strokes end and the written ink begins.
             let split: Int
             /// Whether the highlights are written with the ink rather than
             /// drawn by CoreGraphics.
             let highlights: Bool
+            /// The page's ink, written apart, or `nil` where there is none.
             let ink: PreparedInk?
         }
 
+        /// The context the pages are drawn with.
         private let context: CGContext
+        /// The sink the context writes to.
         private let sink: PDFSink
+        /// The update that appends the ink to the pages.
         private let update = InkUpdate()
+        /// The document's sheet measures.
         let sheets: Sheets
+        /// How many pages have been drawn.
         private var drawn = 0
 
         /// What makes two pages' templates the same drawing: the template,
         /// and the content box and sheet its transform and extent are
         /// worked out from — the page's size and scale are the document's.
         private struct TemplateKey: Hashable {
+            /// The template.
             let template: Template
+            /// The content box, as bit patterns, so that the key hashes exactly.
             let bounds: [UInt64]
+            /// The sheet size, as bit patterns, so that the key hashes exactly.
             let sheet: [UInt64]
 
+            /// Creates the key of `template` on a page of `bounds` and `sheet`.
             init(_ template: Template, bounds: CGRect, sheet: CGSize) {
                 self.template = template
                 self.bounds = [bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height]
@@ -360,7 +394,9 @@ public enum PageRenderer {
         /// drawing it had to say (`TemplateRenderer.drawReportingProblems`),
         /// said again for every page that shows it.
         private struct SharedTemplate {
+            /// The template's index in the update.
             let index: Int
+            /// The problems its drawing reported.
             let problems: [String]
         }
 
@@ -368,20 +404,25 @@ public enum PageRenderer {
         /// shared from the second page that draws it alike, so a page whose
         /// sheet is its own costs nothing more than it did.
         private var sharedTemplates: [TemplateKey: SharedTemplate] = [:]
+        /// The keys of the templates seen on one page so far.
         private var seenTemplates: Set<TemplateKey> = []
         /// How many templates a document shares at most: each is held until
         /// the document is closed, and pages that grow alike are few.
         private static let sharedTemplateLimit = 64
 
+        /// Creates a writer of pages onto `sink`, on `paper`, for a canvas of `pageSize`.
         init(sink: PDFSink, pageSize: CGSize, paper: PaperSize, author: String?) throws {
             // The page canvas decides the sheet only for the "as tablet" paper:
             // each tablet model declares its own canvas.
             let paperSize = paper.points(forCanvas: pageSize)
             var mediaBox = CGRect(origin: .zero, size: paperSize)
             let info = PDFDocumentInfo.dictionary(author: author)
-            guard let consumer = sink.consumer(), let context = CGContext(consumer: consumer, mediaBox: &mediaBox, info) else {
+
+            guard let consumer = sink.consumer(), let context = CGContext(consumer: consumer, mediaBox: &mediaBox, info)
+            else {
                 throw RenderError.pdfContextUnavailable
             }
+
             self.context = context
             self.sink = sink
             // The scale is set by the width and is one for the whole document:
@@ -391,6 +432,7 @@ public enum PageRenderer {
             sheets = Sheets(pageSize: pageSize, paperSize: paperSize, scale: paperSize.width / pageSize.width)
         }
 
+        /// Prepares and draws `page`.
         func draw(_ page: RMPage, images: PageImages) throws {
             try draw(sheets.prepare(page), images: images)
         }
@@ -422,30 +464,40 @@ public enum PageRenderer {
             // A template marked as an artifact is marked in the page's own
             // content, around its drawing; a Form would take it out of it.
             #if RMRENDER_PDF_TAGGING
-            return nil
+                return nil
             #else
-            guard let shown = shownTemplate(of: prepared.page) else { return nil }
-            let key = TemplateKey(shown.template, bounds: prepared.bounds, sheet: prepared.sheet)
-            if let shared = sharedTemplates[key] { return shared }
-            guard !seenTemplates.insert(key).inserted, sharedTemplates.count < Self.sharedTemplateLimit else { return nil }
-            let drawing = try templateDrawing(shown.template, bounds: prepared.bounds, sheet: prepared.sheet)
-            let native = try PDFOverlayWriter().native(drawing.pdf)
-            guard case .stream(var dictionary, let content) = native.form else { return nil }
-            // A Form is clipped to its box, and a box that is the page's
-            // clips a pixel the page's edge runs through a second time: it
-            // came out lighter there. The page clips the drawing to itself
-            // anyway, so the box stands well clear of it.
-            let side = Double(max(prepared.sheet.width, prepared.sheet.height))
-            dictionary["BBox"] = .array(
-                [-side, -side, Double(prepared.sheet.width) + side, Double(prepared.sheet.height) + side].map(PDFObject.real)
-            )
-            let form = PDFOverlayWriter.PreparedPage.Native(
-                objects: native.objects, form: .stream(dictionary: dictionary, data: content), fingerprints: native.fingerprints
-            )
-            let shared = SharedTemplate(index: update.share(form), problems: drawing.problems)
-            sharedTemplates[key] = shared
-            seenTemplates.remove(key)
-            return shared
+                guard let shown = shownTemplate(of: prepared.page) else { return nil }
+
+                let key = TemplateKey(shown.template, bounds: prepared.bounds, sheet: prepared.sheet)
+
+                if let shared = sharedTemplates[key] { return shared }
+
+                guard !seenTemplates.insert(key).inserted, sharedTemplates.count < Self.sharedTemplateLimit else {
+                    return nil
+                }
+
+                let drawing = try templateDrawing(shown.template, bounds: prepared.bounds, sheet: prepared.sheet)
+                let native = try PDFOverlayWriter().native(drawing.pdf)
+
+                guard case .stream(var dictionary, let content) = native.form else { return nil }
+
+                // A Form is clipped to its box, and a box that is the page's
+                // clips a pixel the page's edge runs through a second time: it
+                // came out lighter there. The page clips the drawing to itself
+                // anyway, so the box stands well clear of it.
+                let side = Double(max(prepared.sheet.width, prepared.sheet.height))
+                dictionary["BBox"] = .array(
+                    [-side, -side, Double(prepared.sheet.width) + side, Double(prepared.sheet.height) + side].map(
+                        PDFObject.real)
+                )
+                let form = PDFOverlayWriter.PreparedPage.Native(
+                    objects: native.objects, form: .stream(dictionary: dictionary, data: content),
+                    fingerprints: native.fingerprints
+                )
+                let shared = SharedTemplate(index: update.share(form), problems: drawing.problems)
+                sharedTemplates[key] = shared
+                seenTemplates.remove(key)
+                return shared
             #endif
         }
 
@@ -457,11 +509,15 @@ public enum PageRenderer {
             _ template: Template, bounds: CGRect, sheet: CGSize
         ) throws -> (pdf: Data, problems: [String]) {
             guard let data = CFDataCreateMutable(nil, 0) else { throw RenderError.pdfContextUnavailable }
+
             let sink = PDFSink(data: data)
             var box = CGRect(origin: .zero, size: sheet)
-            guard let consumer = sink.consumer(), let context = CGContext(consumer: consumer, mediaBox: &box, nil) else {
+
+            guard let consumer = sink.consumer(), let context = CGContext(consumer: consumer, mediaBox: &box, nil)
+            else {
                 throw RenderError.pdfContextUnavailable
             }
+
             context.beginPDFPage(pageInfo(mediaBox: box))
             context.saveGState()
             context.concatenate(placement(of: bounds, on: sheet, scale: sheets.scale))
@@ -503,7 +559,9 @@ public enum PageRenderer {
     /// (`RMPage.backgroundVisible`) or the source has none by that name.
     static func shownTemplate(of page: RMPage) -> (name: String, template: Template)? {
         guard page.backgroundVisible, let name = page.templateName,
-              let template = TemplateStore.shared.template(named: name) else { return nil }
+            let template = TemplateStore.shared.template(named: name)
+        else { return nil }
+
         return (name, template)
     }
 
@@ -517,6 +575,7 @@ public enum PageRenderer {
     /// contradict the document.
     private static func warnIfLandscape(_ template: Template, named name: String, pageSize: CGSize) {
         guard template.isLandscape, pageSize.height > pageSize.width else { return }
+
         RMRenderLog.templateError(
             """
             landscape template \(name) on an upright \
@@ -575,18 +634,24 @@ public enum PageRenderer {
         let placed = strokes(of: page, geometry: geometry)
         let pictures = images(of: page, geometry: geometry)
         let split = inkSplit(of: placed, images: pictures, groups: InkStream.layerBox(box) != nil)
-        let highlights = (highlightsAlone || split < placed.count)
+        let highlights =
+            (highlightsAlone || split < placed.count)
             && writesHighlights(of: page, split: split, images: pictures)
+
         guard split < placed.count || highlights,
-              let transform = contextTransform(place),
-              let stream = InkStream(transform: transform, box: box)
+            let transform = contextTransform(place),
+            let stream = InkStream(transform: transform, box: box)
         else { return (placed.count, false, nil) }
+
         if highlights { writeHighlights(of: page, into: stream, pageSize: pageSize) }
+
         writeInk(page, into: stream, pageSize: pageSize, geometry: geometry, from: split)
+
         // Ink that could not be deflated is CoreGraphics' again, all of it.
         guard let ink = PreparedInk(stream) else {
             return stream.isEmpty ? (split, highlights, nil) : (placed.count, false, nil)
         }
+
         return (split, highlights, ink)
     }
 
@@ -615,6 +680,7 @@ public enum PageRenderer {
     static func writeHighlights(of page: RMPage, into stream: InkStream, pageSize: CGSize) {
         for highlight in page.highlights {
             let rgb = highlight.rgb
+
             for rectangle in highlight.rectangles {
                 stream.highlight(
                     band(rectangle, pageSize: pageSize), red: rgb.red, green: rgb.green, blue: rgb.blue
@@ -636,10 +702,11 @@ public enum PageRenderer {
     /// worked the same whatever it draws into, and its own starts where a
     /// PDF page's does, at the identity.
     static func contextTransform(_ apply: (CGContext) -> Void) -> CGAffineTransform? {
-        guard let context = CGContext(
-            data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ), context.ctm.isIdentity
+        guard
+            let context = CGContext(
+                data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ), context.ctm.isIdentity
         else { return nil }
         apply(context)
         return context.ctm
@@ -691,6 +758,7 @@ public enum PageRenderer {
     /// begin where the page begins.
     static func placement(of bounds: CGRect, on sheet: CGSize, scale: CGFloat) -> CGAffineTransform {
         guard bounds.width > 0, bounds.height > 0 else { return .identity }
+
         let dx = (sheet.width - bounds.width * scale) / 2 - bounds.minX * scale
         let dy = sheet.height - bounds.maxY * scale
         return CGAffineTransform(translationX: dx, y: dy).scaledBy(x: scale, y: scale)
@@ -733,6 +801,7 @@ public enum PageRenderer {
         // drawing had to say is said again, as drawing it here would have.
         if let (name, template) = shownTemplate(of: page) {
             warnIfLandscape(template, named: name, pageSize: pageSize)
+
             if let problems = sharedTemplate {
                 for message in problems { RMRenderLog.templateError("template \(template.name): \(message)") }
             } else {
@@ -745,7 +814,7 @@ public enum PageRenderer {
                     template, in: context, size: pageSize, extent: templateExtent(pageSize: pageSize, bounds: bounds)
                 )
                 #if RMRENDER_PDF_TAGGING
-                if marked, #available(macOS 27, *) { context.endMarkedContentSequence() }
+                    if marked, #available(macOS 27, *) { context.endMarkedContentSequence() }
                 #endif
             }
         }
@@ -773,13 +842,16 @@ public enum PageRenderer {
         if !page.highlights.isEmpty, !inkOnly, !writtenHighlights {
             context.saveGState()
             context.setBlendMode(.multiply)
+
             for highlight in page.highlights {
                 let rgb = highlight.rgb
                 context.setFillColor(red: rgb.red, green: rgb.green, blue: rgb.blue, alpha: 1)
+
                 for rectangle in highlight.rectangles {
                     context.fill(band(rectangle, pageSize: pageSize))
                 }
             }
+
             context.restoreGState()
         }
 
@@ -798,7 +870,8 @@ public enum PageRenderer {
         var nextImage = 0
         func drawImages(before position: Int) {
             while nextImage < placedImages.count,
-                  placedImages[nextImage].strokesBefore <= position {
+                placedImages[nextImage].strokesBefore <= position
+            {
                 drawImage(placedImages[nextImage], images: pictures, in: context, pageSize: pageSize)
                 nextImage += 1
             }
@@ -820,18 +893,23 @@ public enum PageRenderer {
         var sharedLayer: SceneItemID?
         func closeSharedLayer() {
             guard sharedLayer != nil else { return }
+
             context.endTransparencyLayer()
             context.restoreGState()
             sharedLayer = nil
         }
+
         for (position, stroke) in placed.enumerated().prefix(split) {
             if nextImage < placedImages.count, placedImages[nextImage].strokesBefore <= position {
                 closeSharedLayer()
             }
+
             drawImages(before: position)
             let layer = sharedLayerKey(of: stroke)
+
             if layer != sharedLayer {
                 closeSharedLayer()
+
                 if let layer {
                     context.saveGState()
                     context.setBlendMode(.darken)
@@ -840,10 +918,12 @@ public enum PageRenderer {
                     sharedLayer = layer
                 }
             }
+
             paint(
                 of: stroke, at: position, pageSize: pageSize, erasers: erasers, inSharedLayer: layer != nil
             )?.draw(in: context, masks: masks)
         }
+
         closeSharedLayer()
         drawImages(before: Int.max)
     }
@@ -867,15 +947,20 @@ public enum PageRenderer {
     /// other came back with half the ink gone.
     private static func erasers(of placed: [Stroke], pageSize: CGSize) -> [(position: Int, band: CGPath)] {
         placed.enumerated().compactMap { position, stroke in
+
             guard stroke.tool?.cutsEarlierInk == true else { return nil }
+
             if stroke.tool != .eraser, stroke.points.count == 1, let point = stroke.points.first {
                 let center = convert(point, pageSize: pageSize)
                 let diameter = CGFloat(point.lineWidth)
-                let rect = CGRect(x: center.x - diameter / 2, y: center.y - diameter / 2,
-                                  width: diameter, height: diameter)
+                let rect = CGRect(
+                    x: center.x - diameter / 2, y: center.y - diameter / 2,
+                    width: diameter, height: diameter)
                 return (position, CGPath(ellipseIn: rect, transform: nil))
             }
+
             guard stroke.points.count > 1 else { return nil }
+
             return (position, outline(of: stroke, pageSize: pageSize))
         }
     }
@@ -898,7 +983,8 @@ public enum PageRenderer {
         return paint(
             of: stroke,
             pageSize: pageSize,
-            erasedBy: erasers
+            erasedBy:
+                erasers
                 .filter { $0.position > position && $0.band.boundingBox.intersects(reach) }
                 .map(\.band),
             inSharedLayer: inSharedLayer
@@ -917,15 +1003,18 @@ public enum PageRenderer {
     /// strokes after it start no layer CoreGraphics began.
     static func inkSplit(of placed: [Stroke], images placedImages: [PageImage], groups: Bool = false) -> Int {
         var split = 0
+
         for image in placedImages {
             // Drawn before the stroke at `strokesBefore`, or after them all.
             split = max(split, min(max(image.strokesBefore, 0), placed.count))
         }
+
         if !groups {
             for (position, stroke) in placed.enumerated() where sharedLayerKey(of: stroke) != nil {
                 split = max(split, position + 1)
             }
         }
+
         return split
     }
 
@@ -941,21 +1030,28 @@ public enum PageRenderer {
         from split: Int
     ) {
         let placed = strokes(of: page, geometry: geometry)
+
         guard split < placed.count else { return }
+
         let erasers = erasers(of: placed, pageSize: pageSize)
         // The shared layers as `draw` opens and closes them, written as the
         // transparency groups CoreGraphics makes of them.
         var sharedLayer: SceneItemID?
         for (position, stroke) in placed.enumerated().dropFirst(split) {
             let layer = stream.takesGroups ? sharedLayerKey(of: stroke) : nil
+
             if layer != sharedLayer {
                 if sharedLayer != nil { stream.endGroup() }
+
                 if layer != nil { stream.beginGroup(alpha: stroke.alpha, darkens: true) }
+
                 sharedLayer = layer
             }
+
             paint(of: stroke, at: position, pageSize: pageSize, erasers: erasers, inSharedLayer: layer != nil)?
                 .write(into: stream)
         }
+
         if sharedLayer != nil { stream.endGroup() }
     }
 
@@ -964,6 +1060,7 @@ public enum PageRenderer {
     /// from.
     static func sharedLayerKey(of stroke: Stroke) -> SceneItemID? {
         guard stroke.tool == .shader, stroke.points.count > 1 else { return nil }
+
         return stroke.sourceId
     }
 
@@ -978,18 +1075,21 @@ public enum PageRenderer {
         let corner = max(square, mitre)
         let half = CGFloat(Double(widest) / InkScale.unitsPerRawWidth) / 2 * corner + 1
         var box = CGRect.null
+
         for point in stroke.points {
             let location = convert(point, pageSize: pageSize)
             box = box.union(
                 CGRect(x: location.x - half, y: location.y - half, width: half * 2, height: half * 2)
             )
         }
+
         return box
     }
 
     /// The band a stroke lays on the page, as a path in page coordinates.
     private static func outline(of stroke: Stroke, pageSize: CGSize) -> CGPath {
         let path = CGMutablePath()
+
         for element in StrokeOutline.elements(of: stroke) {
             switch element {
             case .move(let point):
@@ -1006,6 +1106,7 @@ public enum PageRenderer {
                 path.closeSubpath()
             }
         }
+
         return path
     }
 
@@ -1014,10 +1115,13 @@ public enum PageRenderer {
     /// of it.
     private static func strokedOutline(of stroke: Stroke, pageSize: CGSize) -> CGPath {
         let line = CGMutablePath()
+
         for (index, point) in stroke.points.enumerated() {
             let location = convert(point, pageSize: pageSize)
+
             if index == 0 { line.move(to: location) } else { line.addLine(to: location) }
         }
+
         // The cap and the join are the tool's, as the stroked branch draws
         // them: the erased
         // stroke has to differ from the untouched one in the hole and in
@@ -1034,6 +1138,7 @@ public enum PageRenderer {
     /// decisions — which shape, which colour, cut by which erasers — are
     /// made here, so the two cannot come to paint different things.
     struct StrokePaint {
+        /// What a stroke is painted as.
         enum Shape {
             /// A contour filled, nonzero.
             case fill(CGPath)
@@ -1045,11 +1150,17 @@ public enum PageRenderer {
             case line(points: [CGPoint], width: Double, cap: CGLineCap, join: CGLineJoin)
         }
 
+        /// What is painted.
         let shape: Shape
+        /// The red component of the colour.
         let red: Double
+        /// The green component of the colour.
         let green: Double
+        /// The blue component of the colour.
         let blue: Double
+        /// The alpha of the paint.
         let alpha: Double
+        /// Whether the paint darkens what is under it.
         let darkens: Bool
         /// Inside a shared layer the blend and the alpha are the layer's, put
         /// on once when it is composited; a stroke drawn there is opaque.
@@ -1060,13 +1171,16 @@ public enum PageRenderer {
         /// of its ink is written apart (`InkMaskLedger`).
         func draw(in context: CGContext, masks: InkMaskLedger? = nil) {
             context.saveGState()
+
             // Darken rather than an alpha, for the highlighter and the shader:
             // that is what exported PDFs declare, and it is what leaves
             // the text under the band alone instead of washing it out.
             if !inSharedLayer {
                 if darkens { context.setBlendMode(.darken) }
+
                 context.setAlpha(alpha)
             }
+
             switch shape {
             case .fill(let path):
                 context.setFillColor(red: red, green: green, blue: blue, alpha: 1)
@@ -1078,6 +1192,7 @@ public enum PageRenderer {
                 break
             case .mask(let clip, let bits, let rectangle):
                 context.setFillColor(red: red, green: green, blue: blue, alpha: 1)
+
                 if let mask = StrokeGrainMask.image(of: masks?.drawn(bits) ?? bits) {
                     // Nothing is interpolated: a texel is a unit of the page,
                     // and a blurred texel is a grey that an export never
@@ -1097,6 +1212,7 @@ public enum PageRenderer {
                 context.setLineJoin(join)
                 context.setMiterLimit(CGFloat(PenTool.lineMiterLimit))
                 context.beginPath()
+
                 for (index, point) in points.enumerated() {
                     if index == 0 {
                         context.move(to: point)
@@ -1104,8 +1220,10 @@ public enum PageRenderer {
                         context.addLine(to: point)
                     }
                 }
+
                 context.strokePath()
             }
+
             context.restoreGState()
         }
 
@@ -1116,6 +1234,7 @@ public enum PageRenderer {
         func write(into stream: InkStream) {
             let alpha = inSharedLayer ? 1 : alpha
             let darkens = inSharedLayer ? false : darkens
+
             switch shape {
             case .fill(let path):
                 stream.fill(path, red: red, green: green, blue: blue, alpha: alpha, darkens: darkens)
@@ -1142,6 +1261,7 @@ public enum PageRenderer {
         inSharedLayer: Bool
     ) -> StrokePaint? {
         guard stroke.points.count > 1 else { return nil }
+
         // Do not paint the eraser: its stroke looks like ink, and drawing it
         // would cover the page where the user was rubbing out. The taking-off
         // is in `draw`, by subtracting this band from strokes laid down
@@ -1154,6 +1274,7 @@ public enum PageRenderer {
         // Taken off rather than painted over: white would cover the template
         // too, and the eraser leaves the template alone.
         if stroke.tool?.isEraser == true { return nil }
+
         let rgb = stroke.rgb
         func painted(_ shape: StrokePaint.Shape) -> StrokePaint {
             StrokePaint(
@@ -1170,10 +1291,13 @@ public enum PageRenderer {
             // The two stroked tools come through here as well when
             // something erased them: a line has no shape to cut a hole in, so
             // it is turned into the band it covers first.
-            var shape = stroke.isStroked
+            var shape =
+                stroke.isStroked
                 ? strokedOutline(of: stroke, pageSize: pageSize)
                 : outline(of: stroke, pageSize: pageSize)
+
             for eraser in erasers { shape = shape.subtracting(eraser) }
+
             // Erased entirely — or a contour of nothing to begin with: the
             // stroke paints nothing. It must not go on as a clip: CoreGraphics
             // clips to nothing only where there is a path, and a pencil
@@ -1182,30 +1306,37 @@ public enum PageRenderer {
             // clips to nothing as it should, so only a path of none is left
             // out here.
             if shape.isEmpty { return nil }
+
             let grain = stroke.grain
+
             if grain != .solid,
-               let box = StrokeGrainMask.box(of: stroke),
-               let bits = StrokeGrainMask.bits(for: stroke, grain: grain, in: box) {
+                let box = StrokeGrainMask.box(of: stroke),
+                let bits = StrokeGrainMask.bits(for: stroke, grain: grain, in: box)
+            {
                 // The pencils: the contour still decides the edge — it is the
                 // clip — and the mask decides which units inside it are
                 // graphite and which are paper.
                 let corner = convert(x: box.minX, y: box.maxY, pageSize: pageSize)
-                return painted(.mask(
-                    clip: shape,
-                    bits: bits,
-                    rectangle: CGRect(x: corner.x, y: corner.y, width: box.width, height: box.height)
-                ))
+                return painted(
+                    .mask(
+                        clip: shape,
+                        bits: bits,
+                        rectangle: CGRect(x: corner.x, y: corner.y, width: box.width, height: box.height)
+                    ))
             }
+
             return painted(.fill(shape))
         }
+
         // A stroked line: what an export does with the fineliner and
         // the highlighter, and cheaper than a contour for the same picture.
-        return painted(.line(
-            points: stroke.points.map { convert($0, pageSize: pageSize) },
-            width: stroke.lineWidth,
-            cap: stroke.end.lineCap,
-            join: stroke.tool?.lineJoin ?? .round
-        ))
+        return painted(
+            .line(
+                points: stroke.points.map { convert($0, pageSize: pageSize) },
+                width: stroke.lineWidth,
+                cap: stroke.end.lineCap,
+                join: stroke.tool?.lineJoin ?? .round
+            ))
     }
 
     /// An image on the page, placed by its four vertices.
@@ -1225,7 +1356,9 @@ public enum PageRenderer {
         pageSize: CGSize
     ) {
         guard image.vertices.count == 4 else { return }
+
         let decoded: CGImage
+
         if let ready = images.decoded[image.file] {
             decoded = ready
         } else {
@@ -1235,14 +1368,17 @@ public enum PageRenderer {
                 )
                 return
             }
+
             guard let fresh = decodeImage(data) else {
                 RMRenderLog.pageError(
                     "render: the bytes of an image of the page do not decode — a hole where it stood"
                 )
                 return
             }
+
             decoded = fresh
         }
+
         let v = image.vertices
         let p0 = convert(x: v[0].x, y: v[0].y, pageSize: pageSize)
         let p1 = convert(x: v[1].x, y: v[1].y, pageSize: pageSize)
@@ -1250,10 +1386,14 @@ public enum PageRenderer {
         let p3 = convert(x: v[3].x, y: v[3].y, pageSize: pageSize)
 
         // The affine map (u, v) → point: basis vectors from two edges.
-        let du1 = v[1].u - v[0].u, dv1 = v[1].v - v[0].v
-        let du3 = v[3].u - v[0].u, dv3 = v[3].v - v[0].v
+        let du1 = v[1].u - v[0].u
+        let dv1 = v[1].v - v[0].v
+        let du3 = v[3].u - v[0].u
+        let dv3 = v[3].v - v[0].v
         let det = du1 * dv3 - du3 * dv1
+
         guard abs(det) > .ulpOfOne else { return }
+
         let alongU = (
             x: (Double(p1.x - p0.x) * dv3 - Double(p3.x - p0.x) * dv1) / det,
             y: (Double(p1.y - p0.y) * dv3 - Double(p3.y - p0.y) * dv1) / det
@@ -1303,7 +1443,9 @@ public enum PageRenderer {
     /// the public entry points here — has them decoded where they are drawn,
     /// as before, a hole and a log line for any that do not.
     struct PageImages: Sendable {
+        /// The decoded images, by file name.
         var decoded: [String: CGImage] = [:]
+        /// The bytes of the images that were handed in undecoded, by file name.
         var bytes: [String: Data] = [:]
     }
 
@@ -1333,6 +1475,7 @@ public enum PageRenderer {
     /// carries — captures as PNG, insertions as what was inserted.
     static func decodeImage(_ data: Data) -> CGImage? {
         guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+
         let decoded: CGImage?
         if data.starts(with: [0x89, 0x50, 0x4E, 0x47]) {
             decoded = CGImage(
@@ -1351,18 +1494,22 @@ public enum PageRenderer {
         } else {
             decoded = nil
         }
+
         guard let image = decoded else { return nil }
+
         // The measurements come off the header, so this is asked before a
         // single row is unpacked: the picture is rasterized where it is drawn.
         let pixels = image.width.multipliedReportingOverflow(by: image.height)
+
         guard image.width > 0, image.height > 0,
-              !pixels.overflow, pixels.partialValue <= maximumImagePixels
+            !pixels.overflow, pixels.partialValue <= maximumImagePixels
         else {
             RMRenderLog.pageError(
                 "render: an image of \(image.width)×\(image.height) is past what is drawn — a hole where it stood"
             )
             return nil
         }
+
         return image
     }
 
@@ -1380,6 +1527,7 @@ public enum PageRenderer {
         pageSize: CGSize
     ) {
         guard let style = paragraph.format?.style, let family = style.listFamily else { return }
+
         let text = left + paragraph.indent
         let attributes = TextGeometry.attributes(size: paragraph.size, face: paragraph.face)
 
@@ -1446,10 +1594,13 @@ public enum PageRenderer {
             context.fill(box)
             context.setStrokeColor(paperColour)
             context.beginPath()
+
             for (position, point) in Calibration.checkboxTick.enumerated() {
                 let corner = CGPoint(x: box.minX + side * point.x, y: box.minY + side * point.y)
+
                 if position == 0 { context.move(to: corner) } else { context.addLine(to: corner) }
             }
+
             context.strokePath()
         case .partial:
             // Some of the nested items ticked and some not: an export draws
@@ -1463,9 +1614,11 @@ public enum PageRenderer {
         case .unticked:
             context.stroke(box)
         }
+
         context.restoreGState()
     }
 
+    /// The colour of ink.
     static let inkColour = CGColor(red: 0, green: 0, blue: 0, alpha: 1)
     /// The tick inside a filled checkbox is the paper showing through.
     private static let paperColour = CGColor(red: 1, green: 1, blue: 1, alpha: 1)
@@ -1494,14 +1647,17 @@ public enum PageRenderer {
         private static func letter(_ ordinal: Int) -> String {
             var value = max(ordinal, 1)
             var text = ""
+
             while value > 0 {
                 let index = (value - 1) % 26
                 text = String(UnicodeScalar(UInt8(97 + index))) + text
                 value = (value - 1) / 26
             }
+
             return text
         }
 
+        /// The lowercase Roman numeral of `ordinal`.
         private static func roman(_ ordinal: Int) -> String {
             let table: [(Int, String)] = [
                 (1000, "m"), (900, "cm"), (500, "d"), (400, "cd"),
@@ -1510,12 +1666,14 @@ public enum PageRenderer {
             ]
             var value = max(ordinal, 1)
             var text = ""
+
             for (number, sign) in table {
                 while value >= number {
                     text += sign
                     value -= number
                 }
             }
+
             return text
         }
     }
@@ -1535,7 +1693,9 @@ public enum PageRenderer {
         // is the ink as the export has it, and the bounds of the sheet are
         // read off the same strokes that are drawn.
         let drawn = page.strokes.map(\.drawn)
+
         guard let geometry else { return drawn }
+
         return geometry.placing(drawn)
     }
 
@@ -1556,6 +1716,7 @@ public enum PageRenderer {
     /// the pen at its anchor, and only the layout knows where that is.
     private static func images(of page: RMPage, geometry: TextGeometry?) -> [PageImage] {
         guard let geometry else { return page.images }
+
         return geometry.placing(page.images)
     }
 
@@ -1587,7 +1748,9 @@ public enum PageRenderer {
         )
         let line = CTLineCreateWithAttributedString(attributed)
         let width = CTLineGetTypographicBounds(line, nil, nil, nil)
+
         guard lessRightmostGlyph else { return width }
+
         // The glyph that reaches farthest right, by where it ends rather
         // than where it starts: a mark sits past its base's origin with a
         // negative advance that steps back, and by origin alone it would
@@ -1599,30 +1762,39 @@ public enum PageRenderer {
         var farthest = 0.0
         var advance = 0.0
         let units = Array(string.utf16)
+
         for run in CTLineGetGlyphRuns(line) as? [CTRun] ?? [] {
             let count = CTRunGetGlyphCount(run)
+
             guard count > 0 else { continue }
+
             var positions = [CGPoint](repeating: .zero, count: count)
             var advances = [CGSize](repeating: .zero, count: count)
             var indices = [CFIndex](repeating: 0, count: count)
             CTRunGetPositions(run, CFRange(location: 0, length: count), &positions)
             CTRunGetAdvances(run, CFRange(location: 0, length: count), &advances)
             CTRunGetStringIndices(run, CFRange(location: 0, length: count), &indices)
+
             for index in 0..<count where advances[index].width > 0 {
                 // A mark never ends a line's extent in an export,
                 // so it must not be the glyph taken off on ours.
                 let unit = indices[index] < units.count ? units[indices[index]] : 0
+
                 if let scalar = Unicode.Scalar(UInt32(unit)),
-                   scalar.properties.generalCategory == .nonspacingMark {
+                    scalar.properties.generalCategory == .nonspacingMark
+                {
                     continue
                 }
+
                 let end = positions[index].x + advances[index].width
+
                 if end > farthest {
                     farthest = end
                     advance = advances[index].width
                 }
             }
         }
+
         return width - advance
     }
 
@@ -1630,11 +1802,17 @@ public enum PageRenderer {
     /// states: which paragraph it belongs to, the characters it covers, and
     /// where it sits and ends on the sheet.
     public struct TextLine: Sendable {
+        /// The index of the paragraph the line belongs to.
         public let paragraph: Int
+        /// The index of the first character the line covers.
         public let from: Int
+        /// The index after the last character the line covers.
         public let to: Int
+        /// The baseline's position on the sheet.
         public let baseline: Double
+        /// Where the line starts on the sheet.
         public let start: Double
+        /// Where the line ends on the sheet.
         public let end: Double
     }
 
@@ -1648,10 +1826,13 @@ public enum PageRenderer {
         pageSize: CGSize = defaultPageSize
     ) -> [TextLine] {
         guard let text = page.text else { return [] }
+
         let geometry = TextGeometry(text, pageSize: pageSize)
         return geometry.paragraphs.flatMap { paragraph in
             paragraph.lines.compactMap { visual in
+
                 guard let typesetter = paragraph.typesetter else { return nil }
+
                 let line = CTTypesetterCreateLine(typesetter, visual.range)
                 let start = geometry.margin(of: paragraph, line: line)
                 return TextLine(
@@ -1695,6 +1876,7 @@ public enum PageRenderer {
                 )
                 context.textPosition = lineStart
                 CTLineDraw(line, context)
+
                 if paragraph.checkbox == .ticked {
                     // A done item is struck through, as in exported PDFs. Drawn rather than asked of CoreText: an
                     // attribute would have to be applied to the string, and
@@ -1718,6 +1900,7 @@ public enum PageRenderer {
                 }
             }
         }
+
         context.restoreGState()
     }
 
@@ -1754,6 +1937,7 @@ public enum PageRenderer {
             // The eraser is not drawn, and it has no business widening the
             // sheet.
             if stroke.tool?.isEraser == true { continue }
+
             for point in stroke.points {
                 let location = convert(point, pageSize: pageSize)
                 deepest = min(deepest ?? location.y, location.y)
@@ -1800,6 +1984,7 @@ public enum PageRenderer {
             bounds = bounds.union(
                 CGRect(origin: convert(x: text.originX, y: text.originY, pageSize: pageSize), size: .zero)
             )
+
             // The column counts sideways the way the pen does: a column wider
             // than the sheet takes the square sheet below, the same one ink
             // past the edge takes. Inferred from one page and its export: on a
@@ -1813,7 +1998,9 @@ public enum PageRenderer {
                 leftmost = min(leftmost ?? left, left)
                 rightmost = max(rightmost ?? right, right)
             }
+
             let bottom = convert(x: text.originX, y: frame, pageSize: pageSize).y
+
             // The sheet follows the text's frame the way it follows the ink:
             // only once the frame is past the edge by more than the foot, and
             // then to the frame plus the foot. A frame three units over the
@@ -1849,13 +2036,16 @@ public enum PageRenderer {
         // with its far ink simply cut off. So this sets the width rather than
         // widening to it.
         var squared = false
+
         if edge.hugsTheRibbon, let leftmost, let rightmost,
-           leftmost < sheet.minX || rightmost > sheet.maxX {
+            leftmost < sheet.minX || rightmost > sheet.maxX
+        {
             let square = max(pageSize.width, pageSize.height)
             bounds.origin.x = (pageSize.width - square) / 2
             bounds.size.width = square
             squared = true
         }
+
         // `minY`, not `maxY`: here the axis runs upwards, so the sheet carried
         // downwards is the one whose bottom has gone below the page's — the
         // same edge the `.centreline` block below extends by its margin.
@@ -1889,6 +2079,7 @@ public enum PageRenderer {
                 bounds.origin.y = sheet.minY
             }
         }
+
         // Uncut: the ribbon already reaches wherever the pen went; a sheet
         // the pen carried past the edge keeps the same foot of clearance
         // under it, whatever the distance.
@@ -1922,9 +2113,11 @@ public enum PageRenderer {
                 bounds.size.width -= sheet.minX - bounds.minX
                 bounds.origin.x = sheet.minX
             }
+
             if !squared, let rightmost, rightmost <= sheet.maxX, bounds.maxX > sheet.maxX {
                 bounds.size.width -= bounds.maxX - sheet.maxX
             }
+
             if let highest, highest <= sheet.maxY, bounds.maxY > sheet.maxY {
                 bounds.size.height -= bounds.maxY - sheet.maxY
             }
@@ -1936,13 +2129,17 @@ public enum PageRenderer {
                 bounds.origin.x -= margin
                 bounds.size.width += margin
             }
+
             if bounds.maxX > sheet.maxX { bounds.size.width += margin }
+
             if bounds.minY < sheet.minY {
                 bounds.origin.y -= margin
                 bounds.size.height += margin
             }
+
             if bounds.maxY > sheet.maxY { bounds.size.height += margin }
         }
+
         return bounds
     }
 
@@ -2031,11 +2228,12 @@ public enum PageRenderer {
     /// searches the page reads the lines along with the writing.
     private static func markTemplateAsArtifact(in context: CGContext) -> Bool {
         #if RMRENDER_PDF_TAGGING
-        guard #available(macOS 27, *) else { return false }
-        context.beginNonStructuralMarkedContentSequence(.artifact)
-        return true
+            guard #available(macOS 27, *) else { return false }
+
+            context.beginNonStructuralMarkedContentSequence(.artifact)
+            return true
         #else
-        false
+            false
         #endif
     }
 

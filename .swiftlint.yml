@@ -64,6 +64,11 @@ disabled_rules:
   # it names.
   - optional_data_string_conversion
 
+  # Where an opening brace goes is the formatter's to decide, and swift-format
+  # puts the brace of a `guard` that wraps on the line of its `else`. Two
+  # tools laying out one brace is a fight that neither can win.
+  - opening_brace
+
 opt_in_rules:
   # Rules that are off by default and earn their place here: each one names a
   # spelling that hides intent — a count compared to zero, a filter whose only

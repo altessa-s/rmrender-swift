@@ -62,8 +62,11 @@ final class InkStream {
     /// are one image, drawn with the dimensions the first was drawn with
     /// (`InkUpdate`).
     struct Mask: Sendable {
+        /// The hash of the mask's bits, which keys it.
         let digest: SHA256.Digest
+        /// The width the mask was drawn with, in pixels.
         let width: Int
+        /// The height the mask was drawn with, in pixels.
         let height: Int
         /// The deflated bits, in pieces (`StreamingFlate`).
         let deflated: [Data]
@@ -83,6 +86,7 @@ final class InkStream {
         let states: [Int]
         /// The masks it names, by index, in order.
         let masks: [Int]
+        /// Whether the group names the colour space `/RMIc`.
         let usesColorSpace: Bool
     }
 
@@ -97,8 +101,11 @@ final class InkStream {
         let content: [Data]
         /// The entries of each graphics state, `/ca 0.5` and the like.
         let states: [String]
+        /// The grain masks the content paints through, by index.
         let masks: [Mask]
+        /// The transparency groups the content paints, by index.
         let groups: [Group]
+        /// Whether the content names the colour space `/RMIc`.
         let usesColorSpace: Bool
     }
 
@@ -106,11 +113,16 @@ final class InkStream {
     /// names its own `/Cs1`, `/Gs1`, `/Im1`, `/Fm1`, `/TT1`; these cannot meet
     /// them on a page the two share.
     static let colorSpaceName = "RMIc"
+    /// The prefix of a graphics state's resource name.
     static let statePrefix = "RMIg"
+    /// The prefix of a mask's resource name.
     static let maskPrefix = "RMIx"
+    /// The prefix of a group's resource name.
     static let groupPrefix = "RMIf"
 
+    /// The transform the ink is drawn under.
     private let transform: CGAffineTransform
+    /// The inverse of `transform`.
     private let inverse: CGAffineTransform
     /// The page's box, which a transparency layer is clipped to; `nil`
     /// where it is not known, and then the writer takes no layer.
@@ -118,13 +130,21 @@ final class InkStream {
     /// The operators not yet handed to `deflated`, a few kilobytes at most:
     /// the page's, or the open group's.
     private var content: [UInt8] = []
+    /// The deflater the operators go through once `content` fills.
     private var deflated = StreamingFlate()
+    /// The number of operator bytes handed to `deflated` so far.
     private var written = 0
+    /// The entries of each graphics state the content names, by index.
     private var states: [String] = []
+    /// The index in `states` of each entry string.
     private var stateIndex: [String: Int] = [:]
+    /// The masks the content names, by index.
     private var masks: [Mask] = []
+    /// The index in `masks` of each mask, by its digest.
     private var maskIndex: [SHA256.Digest: Int] = [:]
+    /// The groups written so far.
     private var groups: [Group] = []
+    /// Whether the content names the colour space `/RMIc`.
     private var usesColorSpace = false
     /// Set where a group's operators could not be deflated: the ink is then
     /// not to be had at all.
@@ -133,13 +153,21 @@ final class InkStream {
     /// The graphics state in effect outside `q`/`Q`, from PDF's initial one:
     /// the page's own drawing is wrapped apart, so the ink starts there.
     private var fillColor: (Double, Double, Double)?
+    /// The stroke colour in effect, or `nil` where none is set.
     private var strokeColor: (Double, Double, Double)?
+    /// The fill alpha in effect.
     private var fillAlpha = 1.0
+    /// The stroke alpha in effect.
     private var strokeAlpha = 1.0
+    /// The blend mode in effect.
     private var blend = Blend.normal
+    /// The line width in effect.
     private var lineWidth = 1.0
+    /// The line cap in effect, as PDF numbers it.
     private var lineCap: Int32 = 0
+    /// The line join in effect, as PDF numbers it.
     private var lineJoin: Int32 = 0
+    /// The miter limit in effect.
     private var miterLimit = 10.0
 
     /// The transparency group being written, while one is open.
@@ -153,12 +181,16 @@ final class InkStream {
     /// (`takesGroups`).
     init?(transform: CGAffineTransform, box: CGRect? = nil) {
         let parts = [transform.a, transform.d, transform.tx, transform.ty]
+
         guard transform.b == 0, transform.c == 0, transform.a != 0, transform.d != 0,
-              parts.allSatisfy(\.isFinite)
+            parts.allSatisfy(\.isFinite)
         else { return nil }
+
         self.transform = transform
         inverse = transform.inverted()
+
         guard [inverse.a, inverse.d, inverse.tx, inverse.ty].allSatisfy(\.isFinite) else { return nil }
+
         self.box = Self.layerBox(box)
     }
 
@@ -166,8 +198,9 @@ final class InkStream {
     /// where a group can be written at all (`groupsAvailable`).
     static func layerBox(_ box: CGRect?) -> CGRect? {
         guard groupsAvailable, let box, !box.isNull,
-              [box.minX, box.minY, box.width, box.height].allSatisfy(\.isFinite)
+            [box.minX, box.minY, box.width, box.height].allSatisfy(\.isFinite)
         else { return nil }
+
         return box
     }
 
@@ -195,8 +228,11 @@ final class InkStream {
     /// is closed first.
     func finish() -> Ink? {
         if group != nil { endGroup() }
+
         flush()
+
         guard !failed, written > 0, let operators = deflated.finish() else { return nil }
+
         return Ink(content: operators, states: states, masks: masks, groups: groups, usesColorSpace: usesColorSpace)
     }
 
@@ -213,10 +249,12 @@ final class InkStream {
     /// `addPath` and `fillPath(using: .winding)` paint.
     func fill(_ path: CGPath, red: Double, green: Double, blue: Double, alpha: Double, darkens: Bool) {
         guard !path.isEmpty else { return }
+
         setFillColor(red, green, blue)
         setState(fill: alpha, stroke: strokeAlpha, blend: darkens ? .darken : .normal)
         devicePath(path)
         put("f\n")
+
         if group != nil { addMember(deviceCopy(of: path).boundingBoxOfPath) }
     }
 
@@ -235,21 +273,27 @@ final class InkStream {
         darkens: Bool
     ) {
         guard points.count > 1 else { return }
+
         setLine(width: width, cap: cap, join: join, miterLimit: miterLimit)
         setStrokeColor(red, green, blue)
         setState(fill: fillAlpha, stroke: alpha, blend: darkens ? .darken : .normal)
         put("q ")
+
         for value in [transform.a, transform.b, transform.c, transform.d, transform.tx, transform.ty] {
             number(value)
         }
+
         put("cm\n")
+
         for (index, point) in points.enumerated() {
             let back = Self.map(inverse, Self.map(transform, point))
             number(back.x)
             number(back.y)
             put(index == 0 ? "m\n" : "l\n")
         }
+
         put("S\nQ\n")
+
         if group != nil {
             // What CoreGraphics records of a line in a layer: the line's
             // bounds in device space, grown on every side by its width — by
@@ -280,6 +324,7 @@ final class InkStream {
         // nothing. `W n` wants a path, and without one the whole mask would
         // be drawn; nor is the mask named, so it does not go into the file.
         guard !clip.isEmpty else { return }
+
         let name = maskName(bits)
         put("q\n")
         devicePath(clip)
@@ -295,8 +340,10 @@ final class InkStream {
         blend = outside.2
 
         let t = transform
-        let x = Double(rectangle.minX), y = Double(rectangle.minY)
-        let width = Double(rectangle.width), height = Double(rectangle.height)
+        let x = Double(rectangle.minX)
+        let y = Double(rectangle.minY)
+        let width = Double(rectangle.width)
+        let height = Double(rectangle.height)
         let matrix = [
             (Double(t.c) * 0).addingProduct(Double(t.a), width),
             (Double(t.d) * 0).addingProduct(Double(t.b), width),
@@ -306,8 +353,11 @@ final class InkStream {
             Double(t.ty).addingProduct(Double(t.b), x).addingProduct(Double(t.d), y),
         ]
         put("q ")
+
         for value in matrix { number(value) }
+
         put("cm\n/\(name) Do\nQ\nQ\n")
+
         if group != nil {
             // What CoreGraphics records of a mask in a layer: the image's
             // rectangle in device space, within the bounds of the clip's
@@ -339,16 +389,25 @@ final class InkStream {
     /// The page's writing set aside while a group is written in its place,
     /// and what the group has come to so far.
     private struct OpenGroup {
+        /// The page's operators not yet deflated.
         let content: [UInt8]
+        /// The page's deflater.
         let deflated: StreamingFlate
+        /// The number of the page's operator bytes already deflated.
         let written: Int
+        /// The graphics state in effect when the group opened.
         let tracked: Tracked
+        /// The alpha the group is composited with.
         let alpha: Double
+        /// Whether the group darkens what is under it.
         let darkens: Bool
         /// The union of what CoreGraphics records of each member.
         var box = CGRect.null
+        /// The graphics states the group names, by index.
         var states: Set<Int> = []
+        /// The masks the group names, by index.
         var masks: Set<Int> = []
+        /// Whether the group names the colour space `/RMIc`.
         var usesColorSpace = false
     }
 
@@ -362,7 +421,9 @@ final class InkStream {
     /// writer takes no layer (`takesGroups`).
     func beginGroup(alpha: Double, darkens: Bool) {
         guard let box else { return }
+
         if group != nil { endGroup() }
+
         group = OpenGroup(
             content: content, deflated: deflated, written: written, tracked: tracked, alpha: alpha, darkens: darkens
         )
@@ -395,6 +456,7 @@ final class InkStream {
     /// written at all, as CoreGraphics writes no such layer.
     func endGroup() {
         guard let open = group else { return }
+
         put("Q\n")
         flush()
         let operators = deflated.finish()
@@ -403,17 +465,21 @@ final class InkStream {
         written = open.written
         tracked = open.tracked
         group = nil
+
         guard let operators else {
             failed = true
             return
         }
+
         guard let box, open.box.intersects(box) else { return }
+
         let index = groups.count
-        groups.append(Group(
-            content: operators,
-            box: [open.box.minX, open.box.minY, open.box.maxX, open.box.maxY].map { QuartzNumber.text(Double($0)) },
-            states: open.states.sorted(), masks: open.masks.sorted(), usesColorSpace: open.usesColorSpace
-        ))
+        groups.append(
+            Group(
+                content: operators,
+                box: [open.box.minX, open.box.minY, open.box.maxX, open.box.maxY].map { QuartzNumber.text(Double($0)) },
+                states: open.states.sorted(), masks: open.masks.sorted(), usesColorSpace: open.usesColorSpace
+            ))
         put("q\n")
         let outside = (fillAlpha, blend)
         setState(fill: open.alpha, stroke: strokeAlpha, blend: open.darkens ? .darken : .normal)
@@ -425,23 +491,34 @@ final class InkStream {
     /// A member's rectangle added to the open group's box.
     private func addMember(_ rectangle: CGRect) {
         guard let box = group?.box else { return }
+
         group?.box = box.union(rectangle)
     }
 
     /// The graphics state tracked outside `q`/`Q`, as one value: set aside
     /// while a group is written.
     private struct Tracked {
+        /// The fill colour, or `nil` where none is set.
         let fillColor: (Double, Double, Double)?
+        /// The stroke colour, or `nil` where none is set.
         let strokeColor: (Double, Double, Double)?
+        /// The fill alpha.
         let fillAlpha: Double
+        /// The stroke alpha.
         let strokeAlpha: Double
+        /// The blend mode.
         let blend: Blend
+        /// The line width.
         let lineWidth: Double
+        /// The line cap, as PDF numbers it.
         let lineCap: Int32
+        /// The line join, as PDF numbers it.
         let lineJoin: Int32
+        /// The miter limit.
         let miterLimit: Double
     }
 
+    /// The tracked state as one value, which a group opening saves and its closing restores.
     private var tracked: Tracked {
         get {
             Tracked(
@@ -467,13 +544,18 @@ final class InkStream {
     /// The blend modes the ink is painted with, as a graphics state names
     /// them.
     private enum Blend: String {
+        /// Painted as is.
         case normal = "Normal"
+        /// Darkens what is under it.
         case darken = "Darken"
+        /// Multiplies with what is under it.
         case multiply = "Multiply"
     }
 
+    /// Sets the fill colour to `red`, `green`, `blue`, unless it is already in effect.
     private func setFillColor(_ red: Double, _ green: Double, _ blue: Double) {
         if let fillColor, fillColor == (red, green, blue) { return }
+
         usesColorSpace = true
         group?.usesColorSpace = true
         put("/\(Self.colorSpaceName) cs ")
@@ -484,8 +566,10 @@ final class InkStream {
         fillColor = (red, green, blue)
     }
 
+    /// Sets the stroke colour to `red`, `green`, `blue`, unless it is already in effect.
     private func setStrokeColor(_ red: Double, _ green: Double, _ blue: Double) {
         if let strokeColor, strokeColor == (red, green, blue) { return }
+
         usesColorSpace = true
         group?.usesColorSpace = true
         put("/\(Self.colorSpaceName) CS ")
@@ -503,18 +587,22 @@ final class InkStream {
             useState("/ca " + QuartzNumber.alphaText(fill))
             fillAlpha = fill
         }
+
         if stroke != strokeAlpha {
             useState("/CA " + QuartzNumber.alphaText(stroke))
             strokeAlpha = stroke
         }
+
         if blend != self.blend {
             useState("/BM /" + blend.rawValue)
             self.blend = blend
         }
     }
 
+    /// Names the graphics state of `entries`, adding it to `states` the first time, and emits its operator.
     private func useState(_ entries: String) {
         let index: Int
+
         if let known = stateIndex[entries] {
             index = known
         } else {
@@ -522,6 +610,7 @@ final class InkStream {
             states.append(entries)
             stateIndex[entries] = index
         }
+
         group?.states.insert(index)
         put("/\(Self.statePrefix)\(index) gs\n")
     }
@@ -533,16 +622,21 @@ final class InkStream {
             put("w\n")
             lineWidth = width
         }
+
         let capCode: Int32 = cap == .round ? 1 : cap == .square ? 2 : 0
+
         if capCode != lineCap {
             put("\(capCode) J\n")
             lineCap = capCode
         }
+
         let joinCode: Int32 = join == .round ? 1 : join == .bevel ? 2 : 0
+
         if joinCode != lineJoin {
             put("\(joinCode) j\n")
             lineJoin = joinCode
         }
+
         if limit != miterLimit {
             number(limit)
             put("M\n")
@@ -555,6 +649,7 @@ final class InkStream {
         let data = Data(bits.data)
         let digest = SHA256.hash(data: data)
         let index: Int
+
         if let known = maskIndex[digest] {
             index = known
         } else {
@@ -563,6 +658,7 @@ final class InkStream {
             masks.append(Mask(digest: digest, width: bits.width, height: bits.height, deflated: deflated))
             maskIndex[digest] = index
         }
+
         group?.masks.insert(index)
         return "\(Self.maskPrefix)\(index)"
     }
@@ -571,7 +667,8 @@ final class InkStream {
 
     /// A user-space point in device space, as CoreGraphics maps a path's.
     static func map(_ t: CGAffineTransform, _ point: CGPoint) -> CGPoint {
-        let x = Double(point.x), y = Double(point.y)
+        let x = Double(point.x)
+        let y = Double(point.y)
         return CGPoint(
             x: (Double(t.c) * y).addingProduct(Double(t.a), x) + Double(t.tx),
             y: (Double(t.d) * y).addingProduct(Double(t.b), x) + Double(t.ty)
@@ -585,6 +682,7 @@ final class InkStream {
         path.applyWithBlock { pointer in
             let element = pointer.pointee
             let points = element.points
+
             switch element.type {
             case .moveToPoint:
                 device.move(to: Self.map(transform, points[0]))
@@ -608,10 +706,12 @@ final class InkStream {
 
     /// `path`, a user-space path, written in device space.
     private func devicePath(_ path: CGPath) {
-        var start = CGPoint.zero, now = CGPoint.zero
+        var start = CGPoint.zero
+        var now = CGPoint.zero
         path.applyWithBlock { pointer in
             let element = pointer.pointee
             let points = element.points
+
             switch element.type {
             case .moveToPoint:
                 let point = Self.map(transform, points[0])
@@ -625,7 +725,8 @@ final class InkStream {
                 put("l\n")
                 now = point
             case .addQuadCurveToPoint:
-                let control = Self.map(transform, points[0]), end = Self.map(transform, points[1])
+                let control = Self.map(transform, points[0])
+                let end = Self.map(transform, points[1])
                 let first = CGPoint(
                     x: Double(now.x).addingProduct(Double(control.x), 2) / 3,
                     y: Double(now.y).addingProduct(Double(control.y), 2) / 3
@@ -657,8 +758,10 @@ final class InkStream {
 
     // MARK: - Text
 
+    /// Appends `text` to the operators, flushing to the deflater when the buffer fills.
     private func put(_ text: String) {
         content.append(contentsOf: text.utf8)
+
         if content.count >= 1 << 16 { flush() }
     }
 
@@ -668,6 +771,7 @@ final class InkStream {
         content.append(UInt8(ascii: " "))
     }
 
+    /// Appends a point's coordinates.
     private func coordinates(_ point: CGPoint) {
         number(Double(point.x))
         number(Double(point.y))

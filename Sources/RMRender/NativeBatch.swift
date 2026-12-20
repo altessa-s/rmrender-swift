@@ -39,14 +39,19 @@ import Foundation
 ///
 /// Not `Sendable`: one task draws one run.
 final class NativeBatch {
+    /// The run's PDF while it is being drawn.
     private struct Drawing {
+        /// The file the sink writes.
         let url: URL
+        /// The sink CoreGraphics writes the run into.
         let sink: PDFSink
+        /// The PDF context the pages are drawn with.
         let context: CGContext
         /// The masks of the run, CoreGraphics' and the written ink's alike.
         let masks: InkMaskLedger
     }
 
+    /// The drawing in progress, or `nil` before the first page and after `finish`.
     private var drawing: Drawing?
     /// How many pages the document has, refused ones included.
     private var count = 0
@@ -76,7 +81,9 @@ final class NativeBatch {
         drawing.context.endPDFPage()
         let number = count
         count += 1
+
         guard masks.resized == resized, !(ink.map { masks.wouldResize($0.masks) } ?? false) else { return nil }
+
         return (number, ink.map { InkForm($0, box: mediaBox, masks: masks) })
     }
 
@@ -84,7 +91,9 @@ final class NativeBatch {
     /// which is the caller's from here; `nil` for a run that drew no page.
     func finish() throws -> URL? {
         guard let drawing else { return nil }
+
         self.drawing = nil
+
         do {
             drawing.context.closePDF()
             try drawing.sink.close()
@@ -92,22 +101,26 @@ final class NativeBatch {
             try? FileManager.default.removeItem(at: drawing.url)
             throw error
         }
+
         return drawing.url
     }
 
     /// The document, begun at its first page.
     private func opened(_ mediaBox: CGRect) throws -> Drawing {
         if let drawing { return drawing }
+
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent(".rmrender-native-\(UUID().uuidString).pdf")
         let sink = try PDFSink(url: url)
         // A default only: every page states its own box.
         var box = mediaBox
+
         guard let consumer = sink.consumer(), let context = CGContext(consumer: consumer, mediaBox: &box, nil) else {
             try? sink.close()
             try? FileManager.default.removeItem(at: url)
             throw RenderError.pdfContextUnavailable
         }
+
         let drawing = Drawing(url: url, sink: sink, context: context, masks: InkMaskLedger())
         self.drawing = drawing
         return drawing

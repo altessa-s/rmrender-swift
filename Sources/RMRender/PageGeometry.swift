@@ -12,8 +12,10 @@ public struct PageGeometry: Sendable, Hashable {
     /// The canvas in the tablet's own units, turned when the document is
     /// landscape.
     public let pageSize: CGSize
+    /// Whether the document is landscape.
     public let isLandscape: Bool
 
+    /// Creates a geometry from a page size and an orientation.
     public init(pageSize: CGSize, isLandscape: Bool) {
         self.pageSize = pageSize
         self.isLandscape = isLandscape

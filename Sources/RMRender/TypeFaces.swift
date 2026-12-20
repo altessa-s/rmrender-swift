@@ -23,15 +23,21 @@ import RMLines
 /// `@unknown default`.
 @frozen
 public enum TypeFace: Sendable, Hashable {
+    /// The regular sans.
     case sans
+    /// The medium weight of the sans.
     case sansMedium
+    /// The serif.
     case serif
 }
 
 /// What a list item is numbered with. Which level uses which —
 /// `Calibration`.
 enum ListNumbering: Sendable, Hashable {
+    /// 1, 2, 3.
     case decimal
+    /// a, b, c.
     case letter
+    /// i, ii, iii.
     case roman
 }

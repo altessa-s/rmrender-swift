@@ -26,14 +26,19 @@ import Foundation
 /// ones the test then cancels, and a gate that let them out on cancellation
 /// would release them before the thing under test could happen.
 actor Gate {
+    /// Whether the gate has been opened.
     private var isOpen = false
+    /// The number of tasks that have reached the gate.
     private var arrivals = 0
+    /// Tasks parked at the gate.
     private var waitingToPass: [CheckedContinuation<Void, Never>] = []
+    /// Tests waiting for a task to arrive.
     private var waitingForArrival: [CheckedContinuation<Void, Never>] = []
     /// Comers waved through before the gate starts stopping anybody — for
     /// work that passes the same place more than once, held at a later pass.
     private var toWaveThrough: Int
 
+    /// Creates a gate that waves `count` arrivals through before it holds any.
     init(wavingThrough count: Int = 0) {
         toWaveThrough = count
     }
@@ -45,16 +50,22 @@ actor Gate {
             toWaveThrough -= 1
             return
         }
+
         arrivals += 1
+
         for watcher in waitingForArrival { watcher.resume() }
+
         waitingForArrival = []
+
         guard !isOpen else { return }
+
         await withCheckedContinuation { waitingToPass.append($0) }
     }
 
     /// Called from the test: return once somebody is standing at the gate.
     func waitForArrival() async {
         guard arrivals == 0 else { return }
+
         await withCheckedContinuation { waitingForArrival.append($0) }
     }
 
@@ -62,7 +73,9 @@ actor Gate {
     /// arriving later.
     func open() {
         isOpen = true
+
         for waiter in waitingToPass { waiter.resume() }
+
         waitingToPass = []
     }
 }

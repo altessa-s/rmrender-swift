@@ -31,6 +31,7 @@ enum StrokeScratch {
     /// The pressure, as a share of full, below which the ball skips as much
     /// as it ever does, and the one from which it no longer skips.
     static let lightPressure = 0.5
+    /// The pressure from which the ball no longer skips.
     static let firmPressure = 0.85
 
     /// The width, in units, up to which every scratch the pressure opens
@@ -56,9 +57,13 @@ enum StrokeScratch {
     /// Whether the unit at `(x, y)` is ink under the rule above.
     static func isInk(x: Int, y: Int, pressure: Double, width: Double, textures: GrainTextures) -> Bool {
         let share = skipShare(pressure: pressure, width: width)
+
         guard share > 0 else { return true }
+
         let variant = StrokeGrainMask.tileVariants(x: x, y: y, salt: salt).first
+
         if textures.isMarkerInk(variant: variant, x: x, y: y) { return true }
+
         return GrainHash.unit(Int64(x), Int64(y), salt: salt) >= share
     }
 }

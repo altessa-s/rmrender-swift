@@ -26,10 +26,12 @@ public enum ScriptClass {
             || (0xFE70...0xFEFF).contains(point)
     }
 
+    /// Whether `point` is a Hebrew code point.
     static func isHebrew(_ point: Int) -> Bool {
         (0x0590...0x05FF).contains(point)
     }
 
+    /// Whether `point` is a Thai code point.
     static func isThai(_ point: Int) -> Bool {
         (0x0E00...0x0E7F).contains(point)
     }
@@ -41,6 +43,7 @@ public enum ScriptClass {
             || (0x1100...0x11FF).contains(point)
     }
 
+    /// Whether `point` is a Cyrillic or Greek code point.
     static func isCyrillicOrGreek(_ point: Int) -> Bool {
         (0x0400...0x052F).contains(point)
             || (0x0370...0x03FF).contains(point)
@@ -53,8 +56,8 @@ public enum ScriptClass {
     /// (Armenian, Georgian) fall into the sans and keep the Latin heights.
     static func isTall(_ point: Int) -> Bool {
         isCyrillicOrGreek(point)
-            || (0x0900...0x097F).contains(point)                      // Devanagari
-            || (0x1E00...0x1EFF).contains(point)                      // Vietnamese
+            || (0x0900...0x097F).contains(point)  // Devanagari
+            || (0x1E00...0x1EFF).contains(point)  // Vietnamese
             || (0x0300...0x036F).contains(point)
     }
 

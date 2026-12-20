@@ -13,19 +13,28 @@ import Synchronization
 /// back different often enough — escapes, encodings, binary payloads — that
 /// passing the source bytes along is both simpler and safer.
 public indirect enum PDFObject: Sendable, Equatable {
+    /// The null object.
     case null
+    /// A boolean.
     case boolean(Bool)
+    /// An integer.
     case integer(Int)
+    /// A real number.
     case real(Double)
     /// A literal or hexadecimal string, exactly as it appears in the file.
     case string(Data)
+    /// A name, without the slash.
     case name(String)
+    /// An array.
     case array([PDFObject])
+    /// A dictionary.
     case dictionary([String: PDFObject])
+    /// A reference to the object of `number` and `generation`.
     case reference(number: Int, generation: Int)
     /// A stream: its dictionary, and its bytes as stored — still encoded.
     case stream(dictionary: [String: PDFObject], data: Data)
 
+    /// The integer value of an integer, or of a real that is whole once truncated; `nil` otherwise.
     public var intValue: Int? {
         switch self {
         case .integer(let value): value
@@ -39,11 +48,14 @@ public indirect enum PDFObject: Sendable, Equatable {
         }
     }
 
+    /// The value of an integer object only, with no conversion from a real.
     var integerValue: Int? {
         if case .integer(let value) = self { return value }
+
         return nil
     }
 
+    /// The value of an integer or a real, as a double.
     public var doubleValue: Double? {
         switch self {
         case .integer(let value): Double(value)
@@ -52,16 +64,21 @@ public indirect enum PDFObject: Sendable, Equatable {
         }
     }
 
+    /// The name, without the slash, or `nil` for any other object.
     public var nameValue: String? {
         if case .name(let value) = self { return value }
+
         return nil
     }
 
+    /// The elements of an array, or `nil` for any other object.
     public var arrayValue: [PDFObject]? {
         if case .array(let value) = self { return value }
+
         return nil
     }
 
+    /// The entries of a dictionary, or of a stream's dictionary; `nil` for any other object.
     public var dictionaryValue: [String: PDFObject]? {
         switch self {
         case .dictionary(let value): value
@@ -83,7 +100,9 @@ public indirect enum PDFObject: Sendable, Equatable {
 /// `@unknown default`.
 @frozen
 public enum PDFReadError: Error, Sendable, Equatable {
+    /// The data does not begin like a PDF.
     case notAPDF
+    /// The file is encrypted.
     case encrypted
     /// Never thrown: the reader reads cross-reference streams. The case
     /// stays in the frozen set so that an exhaustive `switch` over it
@@ -108,15 +127,22 @@ final class PDFDecodeState: @unchecked Sendable {
     /// of work.
     static let budget = 256 * 1024 * 1024
 
+    /// Guards the budget and the stream table.
     private let lock = NSLock()
+    /// What is left of the decoding budget, in bytes.
     private var remaining: Int
+    /// One object stream, decoded at most once.
     private final class CachedStream {
+        /// The decoded stream, or the error its decoding failed with; `nil` until decoded.
         let result = Mutex<Result<PDFObjectStream, any Error>?>(nil)
     }
 
+    /// The object streams already asked for, by object number.
     private var streams: [Int: CachedStream] = [:]
+    /// How many streams have been decoded.
     private var count = 0
 
+    /// Creates a state with `budget` bytes left to decode.
     init(budget: Int = PDFDecodeState.budget) {
         remaining = budget
     }
@@ -132,21 +158,26 @@ final class PDFDecodeState: @unchecked Sendable {
             count += 1
             return min(PDFStreamCodec.limit, remaining)
         }
+
         guard allowance > 0 else {
             throw PDFReadError.malformed("the file decodes to more than the reader will hold")
         }
+
         let data: Data
+
         do {
             data = try PDFStreamCodec.decode(dictionary, bytes, limit: allowance)
         } catch {
             lock.withLock { remaining -= allowance }
             throw error
         }
+
         try lock.withLock {
             guard data.count <= remaining else {
                 remaining = 0
                 throw PDFReadError.malformed("the file decodes to more than the reader will hold")
             }
+
             remaining -= data.count
         }
         return data
@@ -158,12 +189,15 @@ final class PDFDecodeState: @unchecked Sendable {
     func objectStream(_ number: Int, load: () throws -> PDFObjectStream) throws -> PDFObjectStream {
         let stream = lock.withLock {
             if let cached = streams[number] { return cached }
+
             let cached = CachedStream()
             streams[number] = cached
             return cached
         }
         return try stream.result.withLock { result in
+
             if let result { return try result.get() }
+
             let loaded = Result { try load() }
             result = loaded
             return try loaded.get()
@@ -187,6 +221,7 @@ struct PDFObjectStream: Sendable {
 /// Mapped rather than read: a reader's book runs to hundreds of megabytes, and
 /// this type exists precisely so that one need not be held in memory.
 public struct PDFFile: Sendable {
+    /// The file's bytes, usually mapped.
     public let bytes: Data
     /// Uncompressed object number to its offset. Packed objects are resolved by
     /// `object(_:)` through their container. Newer sections win, which is
@@ -194,18 +229,23 @@ public struct PDFFile: Sendable {
     public let offsets: [Int: Int]
     /// Generations of the live objects in the newest revision.
     public let generations: [Int: Int]
+    /// For each object packed in an object stream, the stream's number and the object's index in it.
     private let compressed: [Int: (stream: Int, index: Int)]
+    /// The newest trailer dictionary.
     public let trailer: [String: PDFObject]
     /// The highest object number any section names, free entries included.
     /// An update numbers its new objects past it, so that no number the file
     /// has ever used — and that an old reference may still say — comes back
     /// meaning something else.
     let highestObjectNumber: Int
+    /// The decoding state shared by every copy of the file.
     let state: PDFDecodeState
+    /// Whether the file keeps its cross-reference in streams, so that an
+    /// update has to do the same.
+    var usesCrossReferenceStreams: Bool { !compressed.isEmpty || trailer["XRefStm"] != nil || trailer["Type"] != nil }
     /// Where the file's newest cross-reference section begins. An incremental
     /// update has to name it as its `/Prev`, or a reader stops at the update
     /// and sees a document of the few objects it changed.
-    var usesCrossReferenceStreams: Bool { !compressed.isEmpty || trailer["XRefStm"] != nil || trailer["Type"] != nil }
     let lastCrossReference: Int
 
     /// How many cross-reference rows the reader parses over all sections
@@ -240,6 +280,7 @@ public struct PDFFile: Sendable {
     /// copied. For a file on disk, `init(url:)`.
     public init(bytes: Data) throws {
         guard bytes.starts(with: Array("%PDF-".utf8)) else { throw PDFReadError.notAPDF }
+
         self.bytes = bytes
         let state = PDFDecodeState()
         self.state = state
@@ -262,21 +303,27 @@ public struct PDFFile: Sendable {
             guard seen.count < 256, !seen.contains(start) else {
                 throw PDFReadError.malformed("the cross-reference sections form a loop")
             }
+
             seen.insert(start)
             let section = try PDFFile.readSection(bytes: bytes, at: start, state: state, rowBudget: rowBudget)
             rowBudget -= section.rows
+
             guard objects.count + section.numbers.count <= 1_000_000 else {
                 throw PDFReadError.malformed("xref object limit")
             }
+
             highest = max(highest, section.numbers.max() ?? 0)
+
             for number in section.numbers where objects.insert(number).inserted {
                 offsets[number] = section.offsets[number]
                 generations[number] = section.generations[number]
                 compressed[number] = section.compressed[number]
             }
+
             for (key, value) in section.trailer where trailer[key] == nil {
                 trailer[key] = value
             }
+
             // `/Prev` is an offset of the same kind `startxref` carries, and
             // it is checked the same way. Passed on unchecked, a negative one
             // reads before the first byte of the file and one near `Int.max`
@@ -287,6 +334,7 @@ public struct PDFFile: Sendable {
                 guard let offset = PDFFile.crossReferenceOffset(previous, in: bytes) else {
                     throw PDFReadError.malformed("a /Prev that does not point into the file")
                 }
+
                 next = offset
             } else {
                 next = nil
@@ -295,6 +343,7 @@ public struct PDFFile: Sendable {
 
         guard trailer["Encrypt"] == nil else { throw PDFReadError.encrypted }
         guard trailer["Root"] != nil else { throw PDFReadError.malformed("the trailer has no /Root") }
+
         self.offsets = offsets
         self.generations = generations
         self.compressed = compressed
@@ -317,6 +366,7 @@ public struct PDFFile: Sendable {
     /// not there has to be refused before anything indexes with it.
     private static func crossReferenceOffset(_ object: PDFObject, in bytes: Data) -> Int? {
         guard let offset = object.intValue, offset > 0, offset < bytes.count else { return nil }
+
         return offset
     }
 
@@ -334,6 +384,7 @@ public struct PDFFile: Sendable {
         // the file. Adding first and comparing after would overflow on the
         // offsets a broken table carries.
         guard offset >= 0, offset < bytes.count else { return nil }
+
         return bytes.startIndex + offset
     }
 
@@ -342,20 +393,29 @@ public struct PDFFile: Sendable {
         guard let keyword = bytes.suffix(2048).lastRange(of: Data("startxref".utf8)) else {
             throw PDFReadError.malformed("no startxref")
         }
+
         var scanner = PDFScanner(bytes: bytes, index: keyword.upperBound)
+
         guard let object = try scanner.nextObject(),
-              let offset = PDFFile.crossReferenceOffset(object, in: bytes)
+            let offset = PDFFile.crossReferenceOffset(object, in: bytes)
         else {
             throw PDFReadError.malformed("startxref does not point into the file")
         }
+
         return offset
     }
 
+    /// One cross-reference section as read.
     private struct Section {
+        /// The numbers of the objects the section lists, free ones included.
         let numbers: Set<Int>
+        /// The generation of each live object.
         let generations: [Int: Int]
+        /// The offset of each uncompressed object.
         let offsets: [Int: Int]
+        /// The section's trailer dictionary.
         let trailer: [String: PDFObject]
+        /// The packed objects, as in `PDFFile.compressed`.
         var compressed: [Int: (stream: Int, index: Int)] = [:]
         /// The rows parsed to read it, a hybrid section's stream included.
         var rows: Int
@@ -376,11 +436,14 @@ public struct PDFFile: Sendable {
     /// One cross-reference section: the table, and the trailer after it.
     ///
     /// - Parameter rowBudget: how many rows the file may still parse.
-    private static func readSection(bytes: Data, at start: Int, state: PDFDecodeState, rowBudget: Int) throws -> Section {
+    private static func readSection(bytes: Data, at start: Int, state: PDFDecodeState, rowBudget: Int) throws -> Section
+    {
         guard let place = PDFFile.place(in: bytes, at: start) else {
             throw PDFReadError.malformed("a cross-reference section outside the file")
         }
+
         var scanner = PDFScanner(bytes: bytes, index: place)
+
         guard scanner.readKeyword("xref") else {
             return try readStreamSection(bytes: bytes, at: start, state: state, rowBudget: rowBudget)
         }
@@ -388,31 +451,38 @@ public struct PDFFile: Sendable {
         var offsets: [Int: Int] = [:]
         var generations: [Int: Int] = [:]
         var numbers: Set<Int> = []
+
         while true {
             scanner.skipWhitespace()
+
             if scanner.readKeyword("trailer") { break }
+
             guard case .integer(let first)? = try scanner.nextObject(),
-                  case .integer(let count)? = try scanner.nextObject(),
-                  first >= 0, count >= 0,
-                  first <= PDFFile.objectNumberLimit,
-                  count <= PDFFile.objectNumberLimit - first, count <= rowBudget - numbers.count
+                case .integer(let count)? = try scanner.nextObject(),
+                first >= 0, count >= 0,
+                first <= PDFFile.objectNumberLimit,
+                count <= PDFFile.objectNumberLimit - first, count <= rowBudget - numbers.count
             else {
                 throw PDFReadError.malformed("a cross-reference subsection without its heading")
             }
+
             for row in 0..<count {
                 guard case .integer(let offset)? = try scanner.nextObject(),
-                      case .integer(let generation)? = try scanner.nextObject(),
-                      (0...65535).contains(generation),
-                      let kind = scanner.readKeywordCharacter()
+                    case .integer(let generation)? = try scanner.nextObject(),
+                    (0...65535).contains(generation),
+                    let kind = scanner.readKeywordCharacter()
                 else {
                     throw PDFReadError.malformed("a cross-reference row could not be read")
                 }
+
                 // `f` is a free entry: the object is not there at all, and the
                 // number in it is the next free one rather than a place.
                 guard numbers.insert(first + row).inserted,
-                      kind == UInt8(ascii: "n") || kind == UInt8(ascii: "f") else {
+                    kind == UInt8(ascii: "n") || kind == UInt8(ascii: "f")
+                else {
                     throw PDFReadError.malformed("duplicate or invalid cross-reference row")
                 }
+
                 if kind == UInt8(ascii: "n") {
                     offsets[first + row] = offset
                     generations[first + row] = generation
@@ -423,15 +493,21 @@ public struct PDFFile: Sendable {
         guard case .dictionary(let trailer)? = try scanner.nextObject() else {
             throw PDFReadError.malformed("the trailer is not a dictionary")
         }
+
         var compressed: [Int: (stream: Int, index: Int)] = [:]
         var rows = numbers.count
+
         if let hybrid = trailer["XRefStm"] {
             guard let offset = crossReferenceOffset(hybrid, in: bytes), offset != start else {
                 throw PDFReadError.malformed("invalid hybrid xref offset")
             }
+
             let extra = try readStreamSection(bytes: bytes, at: offset, state: state, rowBudget: rowBudget - rows)
+
             guard extra.trailer["Encrypt"] == nil else { throw PDFReadError.encrypted }
+
             rows += extra.rows
+
             // The table is read first and the stream after it: the stream
             // speaks only for the numbers the table has no object for, which
             // are the ones a hybrid writer leaves free or out of the table so
@@ -443,82 +519,128 @@ public struct PDFFile: Sendable {
                 compressed[number] = extra.compressed[number]
             }
         }
+
         return Section(
             numbers: numbers, generations: generations, offsets: offsets, trailer: trailer,
             compressed: compressed, rows: rows
         )
     }
 
-    private static func readStreamSection(bytes: Data, at start: Int, state: PDFDecodeState, rowBudget: Int) throws -> Section {
+    /// Reads the cross-reference stream at `start` into a section, within `rowBudget` rows.
+    private static func readStreamSection(bytes: Data, at start: Int, state: PDFDecodeState, rowBudget: Int) throws
+        -> Section
+    {
         guard let place = place(in: bytes, at: start) else { throw PDFReadError.malformed("xref stream offset") }
+
         var scanner = PDFScanner(bytes: bytes, index: place)
+
         guard let number = try scanner.nextObject()?.integerValue, number > 0, number <= objectNumberLimit,
-              let generation = try scanner.nextObject()?.integerValue, (0...65535).contains(generation),
-              scanner.readKeyword("obj"),
-              case .stream(let dictionary, let raw) = try scanner.nextObject(), scanner.readKeyword("endobj"),
-              case .name("XRef") = dictionary["Type"],
-              let size = dictionary["Size"]?.integerValue, size > 0, size <= objectNumberLimit,
-              case .array(let fields) = dictionary["W"], fields.count == 3 else {
+            let generation = try scanner.nextObject()?.integerValue, (0...65535).contains(generation),
+            scanner.readKeyword("obj"),
+            case .stream(let dictionary, let raw) = try scanner.nextObject(), scanner.readKeyword("endobj"),
+            case .name("XRef") = dictionary["Type"],
+            let size = dictionary["Size"]?.integerValue, size > 0, size <= objectNumberLimit,
+            case .array(let fields) = dictionary["W"], fields.count == 3
+        else {
             throw PDFReadError.malformed("invalid xref stream")
         }
+
         let widths = fields.compactMap(\.integerValue)
+
         guard widths.count == 3, widths.allSatisfy({ (0...8).contains($0) }), widths.reduce(0, +) > 0 else {
             throw PDFReadError.malformed("xref field widths")
         }
+
         let rowWidth = widths.reduce(0, +)
         // A predictor works on rows, and the rows of this stream are the
         // entries: a `/Columns` of anything else is a stream that does not
         // decode to the table it claims to be.
         var parameters = dictionary["DecodeParms"]
+
         if case .array(let values) = parameters, values.count == 1 { parameters = values[0] }
+
         if case .dictionary(let options) = parameters, (options["Predictor"]?.integerValue ?? 1) > 1 {
             guard options["Columns"]?.integerValue == rowWidth, (options["Colors"]?.integerValue ?? 1) == 1 else {
                 throw PDFReadError.malformed("xref predictor columns")
             }
         }
+
         var indices = [0, size]
+
         if let index = dictionary["Index"] {
             guard case .array(let values) = index else { throw PDFReadError.malformed("xref Index") }
+
             indices = values.compactMap(\.integerValue)
+
             guard indices.count == values.count else { throw PDFReadError.malformed("xref Index values") }
         }
-        guard indices.count.isMultiple(of: 2), !indices.isEmpty else { throw PDFReadError.malformed("xref Index pairs") }
+
+        guard indices.count.isMultiple(of: 2), !indices.isEmpty else {
+            throw PDFReadError.malformed("xref Index pairs")
+        }
+
         let data = [UInt8](try state.decode(dictionary, raw))
         var cursor = 0
-        var offsets: [Int: Int] = [:], generations: [Int: Int] = [:]
+        var offsets: [Int: Int] = [:]
+        var generations: [Int: Int] = [:]
         var compressed: [Int: (stream: Int, index: Int)] = [:]
         var numbers: Set<Int> = []
         func field(_ width: Int, default fallback: Int = 0) throws -> Int {
             if width == 0 { return fallback }
+
             guard width <= data.count - cursor else { throw PDFReadError.malformed("short xref stream") }
+
             var value: UInt64 = 0
-            for _ in 0..<width { value = (value << 8) | UInt64(data[cursor]); cursor += 1 }
+
+            for _ in 0..<width {
+                value = (value << 8) | UInt64(data[cursor])
+                cursor += 1
+            }
+
             guard value <= Int.max else { throw PDFReadError.malformed("xref field overflow") }
+
             return Int(value)
         }
+
         for i in stride(from: 0, to: indices.count, by: 2) {
-            let first = indices[i], count = indices[i + 1]
+            let first = indices[i]
+            let count = indices[i + 1]
+
             guard first >= 0, count >= 0, first <= size, count <= size - first,
-                  count <= rowBudget - numbers.count,
-                  count <= (data.count - cursor) / rowWidth else {
+                count <= rowBudget - numbers.count,
+                count <= (data.count - cursor) / rowWidth
+            else {
                 throw PDFReadError.malformed("xref range")
             }
+
             for id in first..<(first + count) {
                 guard numbers.insert(id).inserted else { throw PDFReadError.malformed("duplicate xref entry") }
-                let kind = try field(widths[0], default: 1), value = try field(widths[1]), extra = try field(widths[2])
+
+                let kind = try field(widths[0], default: 1)
+                let value = try field(widths[1])
+                let extra = try field(widths[2])
+
                 switch kind {
                 case 0: guard extra <= 65535 else { throw PDFReadError.malformed("xref free generation") }
                 case 1:
-                    guard value > 0, value < bytes.count, extra <= 65535 else { throw PDFReadError.malformed("xref object offset") }
-                    offsets[id] = value; generations[id] = extra
+                    guard value > 0, value < bytes.count, extra <= 65535 else {
+                        throw PDFReadError.malformed("xref object offset")
+                    }
+
+                    offsets[id] = value
+                    generations[id] = extra
                 case 2:
                     guard value > 0, value < size else { throw PDFReadError.malformed("object stream number") }
-                    compressed[id] = (value, extra); generations[id] = 0
+
+                    compressed[id] = (value, extra)
+                    generations[id] = 0
                 default: throw PDFReadError.malformed("unknown xref entry type")
                 }
             }
         }
+
         guard cursor == data.count else { throw PDFReadError.malformed("xref trailing data") }
+
         return Section(
             numbers: numbers, generations: generations, offsets: offsets, trailer: dictionary,
             compressed: compressed, rows: numbers.count
@@ -528,6 +650,7 @@ public struct PDFFile: Sendable {
     /// The object with this number, parsed.
     public func object(_ number: Int) throws -> PDFObject {
         if let location = compressed[number] { return try packedObject(number, at: location) }
+
         return try plainObject(number) { try self.streamLength($0, packed: true) }
     }
 
@@ -537,24 +660,30 @@ public struct PDFFile: Sendable {
     ///   resolved, or `nil` to refuse one.
     private func plainObject(_ number: Int, lengths: (@Sendable (PDFObject) throws -> Int)?) throws -> PDFObject {
         guard let offset = offsets[number],
-              let place = PDFFile.place(in: bytes, at: offset)
+            let place = PDFFile.place(in: bytes, at: offset)
         else { return .null }
+
         var scanner = PDFScanner(bytes: bytes, index: place)
         scanner.lengthResolver = lengths
+
         guard case .integer(let stated)? = try scanner.nextObject(),
-              case .integer(let generation)? = try scanner.nextObject(),
-              generation == generations[number],
-              scanner.readKeyword("obj")
+            case .integer(let generation)? = try scanner.nextObject(),
+            generation == generations[number],
+            scanner.readKeyword("obj")
         else {
             throw PDFReadError.malformed("object \(number) is not where the table says")
         }
+
         guard stated == number else {
             throw PDFReadError.malformed("object \(number) calls itself \(stated)")
         }
+
         let value = try scanner.nextObject() ?? .null
+
         guard scanner.readKeyword("endobj") else {
             throw PDFReadError.malformed("object \(number) has no endobj terminator")
         }
+
         return value
     }
 
@@ -572,39 +701,53 @@ public struct PDFFile: Sendable {
     ///   another object stream unpacked to unpack this one.
     private func streamLength(_ value: PDFObject, packed: Bool) throws -> Int {
         var value = value
+
         for _ in 0...PDFFile.lengthHopLimit {
             if case .integer(let length) = value, length >= 0 { return length }
+
             guard case .reference(let number, let generation) = value else { break }
+
             guard generations[number] == generation else {
                 throw PDFReadError.malformed("invalid stream length reference generation")
             }
+
             if let location = compressed[number] {
                 guard packed else {
                     throw PDFReadError.malformed("an object stream whose length is packed in an object stream")
                 }
+
                 value = try packedObject(number, at: location)
             } else {
                 value = try plainObject(number, lengths: nil)
             }
         }
+
         throw PDFReadError.malformed("stream length must resolve to a nonnegative integer")
     }
 
     /// An object packed in an object stream.
     private func packedObject(_ number: Int, at location: (stream: Int, index: Int)) throws -> PDFObject {
         let container = try objectStream(location.stream)
+
         guard location.index >= 0, location.index < container.entries.count,
-              container.entries[location.index].number == number else {
+            container.entries[location.index].number == number
+        else {
             throw PDFReadError.malformed("object stream index mismatch")
         }
+
         let start = container.first + container.entries[location.index].offset
-        let end = location.index + 1 < container.entries.count
+        let end =
+            location.index + 1 < container.entries.count
             ? container.first + container.entries[location.index + 1].offset
             : container.data.count
         var scanner = PDFScanner(bytes: container.data[start..<end], index: start)
+
         guard let value = try scanner.nextObject() else { throw PDFReadError.malformed("empty compressed object") }
+
         scanner.skipWhitespace()
+
         guard scanner.index == end else { throw PDFReadError.malformed("compressed object trailing data") }
+
         return value
     }
 
@@ -616,30 +759,41 @@ public struct PDFFile: Sendable {
             guard compressed[number] == nil else {
                 throw PDFReadError.malformed("an object stream inside an object stream")
             }
-            guard case .stream(let dictionary, let raw) = try plainObject(number, lengths: {
-                      try self.streamLength($0, packed: false)
-                  }),
-                  case .name("ObjStm") = dictionary["Type"],
-                  let count = dictionary["N"]?.integerValue, count > 0, count <= 1_000_000,
-                  let first = dictionary["First"]?.integerValue, first >= 0 else {
+
+            guard
+                case .stream(let dictionary, let raw) = try plainObject(
+                    number,
+                    lengths: {
+                        try self.streamLength($0, packed: false)
+                    }),
+                case .name("ObjStm") = dictionary["Type"],
+                let count = dictionary["N"]?.integerValue, count > 0, count <= 1_000_000,
+                let first = dictionary["First"]?.integerValue, first >= 0
+            else {
                 throw PDFReadError.malformed("invalid object stream")
             }
             let data = try state.decode(dictionary, raw)
+
             guard first <= data.count else { throw PDFReadError.malformed("object stream header length") }
+
             var header = PDFScanner(bytes: data, index: 0)
             var entries: [(number: Int, offset: Int)] = []
             entries.reserveCapacity(min(count, data.count / 4))
             var seen: Set<Int> = []
+
             for _ in 0..<count {
                 guard let id = try header.nextObject()?.integerValue, id > 0, id <= Self.objectNumberLimit,
-                      seen.insert(id).inserted, let offset = try header.nextObject()?.integerValue,
-                      offset >= 0, offset < data.count - first,
-                      entries.last.map({ offset > $0.offset }) ?? true else {
+                    seen.insert(id).inserted, let offset = try header.nextObject()?.integerValue,
+                    offset >= 0, offset < data.count - first,
+                    entries.last.map({ offset > $0.offset }) ?? true
+                else {
                     throw PDFReadError.malformed("invalid object stream index")
                 }
                 entries.append((id, offset))
             }
+
             guard header.index <= first else { throw PDFReadError.malformed("object stream index mismatch") }
+
             return PDFObjectStream(data: data, first: first, entries: entries)
         }
     }
@@ -648,33 +802,39 @@ public struct PDFFile: Sendable {
     public func resolve(_ object: PDFObject?) throws -> PDFObject {
         guard let object else { return .null }
         guard case .reference(let number, let generation) = object else { return object }
+
         guard generations[number] == generation else {
             throw PDFReadError.malformed("reference to a missing object or wrong generation")
         }
+
         return try self.object(number)
     }
 
     /// A page, with what it inherits from the tree above it.
     public struct Page: Sendable {
+        /// The page's object number.
         public let number: Int
+        /// The page's own dictionary.
         public let dictionary: [String: PDFObject]
         /// `/Resources`, `/MediaBox` and `/Rotate` are inheritable: a page may
         /// carry none of them and take its parent's. Resolved here once, so
         /// that nothing downstream has to know the rule.
         public let resources: PDFObject?
+        /// The media box, own or inherited.
         public let mediaBox: CGRect?
         /// What a reader actually shows, when the page says. Inheritable like
         /// the media box, and different from it often enough in scanned books
         /// that the difference has to be visible to the caller: marks are
         /// placed against one box, and a reader crops to the other.
         public let cropBox: CGRect?
+        /// The rotation in degrees, own or inherited.
         public let rotation: Int
     }
 
     /// The pages, in the document's own order.
     public func pages() throws -> [Page] {
         guard let root = try resolve(trailer["Root"]).dictionaryValue,
-              let pagesRoot = root["Pages"]
+            let pagesRoot = root["Pages"]
         else { throw PDFReadError.malformed("the catalogue has no page tree") }
 
         var pages: [Page] = []
@@ -682,11 +842,17 @@ public struct PDFFile: Sendable {
 
         // A node still to visit, with what it inherits from the nodes above.
         struct Pending {
+            /// The node of the page tree.
             let node: PDFObject
+            /// The resources inherited so far.
             let resources: PDFObject?
+            /// The media box inherited so far.
             let mediaBox: CGRect?
+            /// The crop box inherited so far.
             let cropBox: CGRect?
+            /// The rotation inherited so far.
             let rotation: Int
+            /// How deep in the tree the node stands.
             let depth: Int
         }
 
@@ -697,24 +863,30 @@ public struct PDFFile: Sendable {
         // a `try?` can catch. Kids go on in reverse, so they come off in the
         // document's order.
         var pending = [Pending(node: pagesRoot, resources: nil, mediaBox: nil, cropBox: nil, rotation: 0, depth: 0)]
+
         while let next = pending.popLast() {
             guard next.depth < PDFFile.pageTreeDepthLimit else {
                 throw PDFReadError.malformed("the page tree runs deeper than \(PDFFile.pageTreeDepthLimit) levels")
             }
+
             guard case .reference(let number, _) = next.node else {
                 throw PDFReadError.malformed("the page tree holds something other than references")
             }
+
             guard !visited.contains(number) else {
                 throw PDFReadError.malformed("the page tree loops at object \(number)")
             }
+
             visited.insert(number)
 
             guard let dictionary = try resolve(next.node).dictionaryValue else {
                 throw PDFReadError.malformed("object \(number) in the page tree is not a dictionary")
             }
+
             if let unit = dictionary["UserUnit"], try resolve(unit).doubleValue != 1 {
                 throw PDFReadError.malformed("a /UserUnit other than 1")
             }
+
             let ownResources = dictionary["Resources"] ?? next.resources
             let ownBox = try rectangle(dictionary["MediaBox"]) ?? next.mediaBox
             let ownCrop = try rectangle(dictionary["CropBox"]) ?? next.cropBox
@@ -724,18 +896,21 @@ public struct PDFFile: Sendable {
                 guard let kids = try resolve(dictionary["Kids"]).arrayValue else {
                     throw PDFReadError.malformed("/Kids is not an array")
                 }
-                pending.append(contentsOf: kids.reversed().map {
-                    Pending(
-                        node: $0,
-                        resources: ownResources,
-                        mediaBox: ownBox,
-                        cropBox: ownCrop,
-                        rotation: ownRotation,
-                        depth: next.depth + 1
-                    )
-                })
+
+                pending.append(
+                    contentsOf: kids.reversed().map {
+                        Pending(
+                            node: $0,
+                            resources: ownResources,
+                            mediaBox: ownBox,
+                            cropBox: ownCrop,
+                            rotation: ownRotation,
+                            depth: next.depth + 1
+                        )
+                    })
                 continue
             }
+
             pages.append(
                 Page(
                     number: number,
@@ -747,6 +922,7 @@ public struct PDFFile: Sendable {
                 )
             )
         }
+
         return pages
     }
 
@@ -754,19 +930,25 @@ public struct PDFFile: Sendable {
     /// two opposite corners may come in any order.
     public func rectangle(_ object: PDFObject?) throws -> CGRect? {
         guard let values = try resolve(object).arrayValue, values.count == 4 else { return nil }
+
         let numbers = try values.map { value -> Double in
+
             // Finite as well as a number: `[0 0 nan 1e400]` parses, and a
             // `CGRect` of infinities is not refused anywhere downstream — it
             // is drawn, and what comes out is a blank page nobody can explain.
             guard let number = try resolve(value).doubleValue, number.isFinite else {
                 throw PDFReadError.malformed("a rectangle with something other than numbers in it")
             }
+
             return number
         }
-        let width = abs(numbers[2] - numbers[0]), height = abs(numbers[3] - numbers[1])
+        let width = abs(numbers[2] - numbers[0])
+        let height = abs(numbers[3] - numbers[1])
+
         guard width.isFinite, height.isFinite else {
             throw PDFReadError.malformed("a rectangle whose span is not finite")
         }
+
         return CGRect(x: min(numbers[0], numbers[2]), y: min(numbers[1], numbers[3]), width: width, height: height)
     }
 }
@@ -778,22 +960,30 @@ public struct PDFFile: Sendable {
 struct PDFScanner: Sendable {
     /// Installed only by the file reader; a standalone scanner has no object table.
     var lengthResolver: (@Sendable (PDFObject) throws -> Int)?
+    /// The bytes being scanned.
     private let bytes: Data
+    /// The position of the cursor in `bytes`.
     public private(set) var index: Data.Index
 
+    /// Creates a scanner over `bytes`, with its cursor at `index`.
     public init(bytes: Data, index: Data.Index) {
         self.bytes = bytes
         self.index = index
     }
 
+    /// The bytes PDF counts as white space.
     private static let whitespace: Set<UInt8> = [0x00, 0x09, 0x0A, 0x0C, 0x0D, 0x20]
+    /// The bytes that end a token.
     private static let delimiters: Set<UInt8> = Set(Array("()<>[]{}/%".utf8))
 
+    /// How deeply arrays and dictionaries may nest.
     private static let nestingLimit = 64
 
     /// Each open container is waiting for one child. Keep it off the thread's stack.
     private enum OpenContainer {
+        /// An array, with its elements so far.
         case array([PDFObject])
+        /// A dictionary, with its entries so far and the key awaiting its value.
         case dictionary([String: PDFObject], key: String)
     }
 
@@ -806,6 +996,7 @@ struct PDFScanner: Sendable {
         index >= bytes.startIndex && index < bytes.endIndex ? bytes[index] : nil
     }
 
+    /// Moves the cursor past white space and comments.
     mutating func skipWhitespace() {
         while let byte = current {
             if PDFScanner.whitespace.contains(byte) {
@@ -826,6 +1017,7 @@ struct PDFScanner: Sendable {
     public mutating func readKeyword(_ keyword: String) -> Bool {
         skipWhitespace()
         let wanted = Array(keyword.utf8)
+
         // Counted from the end rather than added to the index: an index that a
         // broken offset put near `Int.max` overflows `index + wanted.count`,
         // and an overflow traps where the answer wanted was "no, that keyword
@@ -835,14 +1027,19 @@ struct PDFScanner: Sendable {
         guard index >= bytes.startIndex, bytes.endIndex - index >= wanted.count else {
             return false
         }
+
         for (offset, byte) in wanted.enumerated() where bytes[index + offset] != byte { return false }
+
         let after = index + wanted.count
+
         if after < bytes.endIndex {
             let next = bytes[after]
+
             guard PDFScanner.whitespace.contains(next) || PDFScanner.delimiters.contains(next) else {
                 return false
             }
         }
+
         index = after
         return true
     }
@@ -850,7 +1047,9 @@ struct PDFScanner: Sendable {
     /// One letter of a cross-reference row: `n` or `f`.
     mutating func readKeywordCharacter() -> UInt8? {
         skipWhitespace()
+
         guard let byte = current else { return nil }
+
         index += 1
         return byte
     }
@@ -866,21 +1065,27 @@ struct PDFScanner: Sendable {
                 guard parents.count < Self.nestingLimit else {
                     throw PDFReadError.malformed("arrays nested deeper than the reader will go")
                 }
+
                 index += 1
+
                 guard readArrayEnd() else {
                     parents.append(.array([]))
                     continue
                 }
+
                 value = .array([])
             } else if hasPair(UInt8(ascii: "<")) {
                 guard parents.count < Self.nestingLimit else {
                     throw PDFReadError.malformed("dictionaries nested deeper than the reader will go")
                 }
+
                 index += 2
+
                 if let key = try readDictionaryKey() {
                     parents.append(.dictionary([:], key: key))
                     continue
                 }
+
                 value = try finishDictionary([:])
             } else {
                 value = try readScalar()
@@ -892,17 +1097,20 @@ struct PDFScanner: Sendable {
                     guard let item = value else {
                         throw PDFReadError.malformed("an array without its closing bracket")
                     }
+
                     items.append(item)
 
                     guard readArrayEnd() else {
                         parents.append(.array(items))
                         continue readObject
                     }
+
                     value = .array(items)
                 case .dictionary(var entries, let key):
                     guard let item = value else {
                         throw PDFReadError.malformed("the key /\(key) without a value")
                     }
+
                     guard entries.updateValue(item, forKey: key) == nil else {
                         throw PDFReadError.malformed("duplicate dictionary key /\(key)")
                     }
@@ -911,20 +1119,26 @@ struct PDFScanner: Sendable {
                         parents.append(.dictionary(entries, key: nextKey))
                         continue readObject
                     }
+
                     value = try finishDictionary(entries)
                 }
             }
+
             return value
         }
     }
 
+    /// Whether the cursor is on `byte` and the next byte is `byte` too.
     private func hasPair(_ byte: UInt8) -> Bool {
         current == byte && index + 1 < bytes.endIndex && bytes[index + 1] == byte
     }
 
+    /// Consumes a closing bracket, if one stands next, and tells whether it did.
     private mutating func readArrayEnd() -> Bool {
         skipWhitespace()
+
         guard current == UInt8(ascii: "]") else { return false }
+
         index += 1
         return true
     }
@@ -932,18 +1146,23 @@ struct PDFScanner: Sendable {
     /// Returns nil after consuming the dictionary's closing delimiter.
     private mutating func readDictionaryKey() throws -> String? {
         skipWhitespace()
+
         if hasPair(UInt8(ascii: ">")) {
             index += 2
             return nil
         }
+
         guard current == UInt8(ascii: "/") else {
             throw PDFReadError.malformed("a dictionary key that is not a name")
         }
+
         return readName()
     }
 
+    /// Reads a number, a boolean, `null`, a name, a string or a reference, or `nil` where none stands.
     private mutating func readScalar() throws -> PDFObject? {
         guard let byte = current else { return nil }
+
         switch byte {
         case UInt8(ascii: "/"): return .name(readName())
         case UInt8(ascii: "("): return .string(readLiteralString())
@@ -953,6 +1172,7 @@ struct PDFScanner: Sendable {
 
         let start = index
         let token = readToken()
+
         switch token {
         case "true": return .boolean(true)
         case "false": return .boolean(false)
@@ -972,15 +1192,20 @@ struct PDFScanner: Sendable {
             // chain of real references stays three deep, which is why the
             // documents that work never showed it.
             var lookahead = self
+
             if let generation = Int(lookahead.peekToken()),
-               generation >= 0,
-               lookahead.readKeyword("R") {
+                generation >= 0,
+                lookahead.readKeyword("R")
+            {
                 index = lookahead.index
                 return .reference(number: integer, generation: generation)
             }
+
             return .integer(integer)
         }
+
         if let real = Double(token) { return .real(real) }
+
         // A keyword we do not know — `obj`, `endobj`, `stream`. The caller
         // asked for an object and there is none here; the token stays unread.
         index = start
@@ -994,33 +1219,43 @@ struct PDFScanner: Sendable {
         return readToken()
     }
 
+    /// Reads the bytes up to the next white space or delimiter.
     private mutating func readToken() -> String {
         var token: [UInt8] = []
+
         while let byte = current,
-              !PDFScanner.whitespace.contains(byte),
-              !PDFScanner.delimiters.contains(byte) {
+            !PDFScanner.whitespace.contains(byte),
+            !PDFScanner.delimiters.contains(byte)
+        {
             token.append(byte)
             index += 1
         }
+
         return String(decoding: token, as: UTF8.self)
     }
 
+    /// Reads a name, resolving its `#` escapes, and moves past it.
     private mutating func readName() -> String {
         index += 1
         var name: [UInt8] = []
+
         while let byte = current,
-              !PDFScanner.whitespace.contains(byte),
-              !PDFScanner.delimiters.contains(byte) {
+            !PDFScanner.whitespace.contains(byte),
+            !PDFScanner.delimiters.contains(byte)
+        {
             // `#` escapes a byte as two hexadecimal digits.
             if byte == UInt8(ascii: "#"), index + 2 < bytes.endIndex,
-               let value = UInt8(String(decoding: bytes[(index + 1)...(index + 2)], as: UTF8.self), radix: 16) {
+                let value = UInt8(String(decoding: bytes[(index + 1)...(index + 2)], as: UTF8.self), radix: 16)
+            {
                 name.append(value)
                 index += 3
                 continue
             }
+
             name.append(byte)
             index += 1
         }
+
         return PDFScanner.nameString(name)
     }
 
@@ -1043,43 +1278,63 @@ struct PDFScanner: Sendable {
         let start = index
         index += 1
         var depth = 1
+
         while let byte = current {
             if byte == UInt8(ascii: "\\") {
                 index += 2
                 continue
             }
+
             if byte == UInt8(ascii: "(") { depth += 1 }
+
             if byte == UInt8(ascii: ")") {
                 depth -= 1
-                if depth == 0 { index += 1; break }
+
+                if depth == 0 {
+                    index += 1
+                    break
+                }
             }
+
             index += 1
         }
+
         return bytes[start..<min(index, bytes.endIndex)]
     }
 
+    /// Reads a hexadecimal string, brackets included, as the bytes it is written with.
     private mutating func readHexString() -> Data {
         let start = index
         index += 1
+
         while let byte = current, byte != UInt8(ascii: ">") { index += 1 }
+
         if current != nil { index += 1 }
+
         return bytes[start..<min(index, bytes.endIndex)]
     }
 
+    /// Finishes a dictionary read: a stream, where `stream` follows, or the dictionary itself.
     private mutating func finishDictionary(_ entries: [String: PDFObject]) throws -> PDFObject {
         let saved = index
+
         guard readKeyword("stream") else {
             index = saved
             return .dictionary(entries)
         }
+
         // Consume only the stream's required line ending, never payload whitespace.
         guard current == 0x0D || current == 0x0A else {
             throw PDFReadError.malformed("stream keyword has no line ending")
         }
+
         if current == 0x0D { index += 1 }
+
         if current == 0x0A { index += 1 }
+
         let start = index
         let length: Int
+
         if let value = entries["Length"], let lengthResolver {
             length = try lengthResolver(value)
         } else if case .integer(let direct)? = entries["Length"], direct >= 0 {
@@ -1087,16 +1342,21 @@ struct PDFScanner: Sendable {
         } else {
             throw PDFReadError.malformed("stream length must be a nonnegative integer")
         }
+
         // The addition itself is the hazard — `/Length 9223372036854775807`
         // overflows on the way to being compared with the end of the file.
         let (end, overflowed) = start.addingReportingOverflow(length)
+
         guard !overflowed, end <= bytes.endIndex else {
             throw PDFReadError.malformed("a stream that runs past the end of the file")
         }
+
         index = end
+
         guard readKeyword("endstream") else {
             throw PDFReadError.malformed("stream length does not end at endstream")
         }
+
         return .stream(dictionary: entries, data: bytes[start..<end])
     }
 }
@@ -1107,13 +1367,17 @@ extension Data {
     /// megabytes.
     func lastRange(of pattern: Data) -> Range<Data.Index>? {
         guard !pattern.isEmpty, count >= pattern.count else { return nil }
+
         var index = endIndex - pattern.count
+
         while index >= startIndex {
             if self[index..<(index + pattern.count)].elementsEqual(pattern) {
                 return index..<(index + pattern.count)
             }
+
             index -= 1
         }
+
         return nil
     }
 }

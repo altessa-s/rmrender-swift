@@ -20,10 +20,12 @@ import Synchronization
 /// `@unknown default`.
 @frozen
 public enum RMRenderIdentity {
+    /// The creator name written into every PDF.
     public static var credit: String {
         get { stored.withLock { $0 } }
         set { stored.withLock { $0 = newValue } }
     }
 
+    /// The credit, behind a lock.
     private static let stored = Mutex("RMRender")
 }

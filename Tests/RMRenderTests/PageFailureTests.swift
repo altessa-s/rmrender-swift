@@ -7,8 +7,9 @@ import CryptoKit
 import Darwin
 import Foundation
 import RMLines
-@testable import RMRender
 import Testing
+
+@testable import RMRender
 
 // A page whose bytes do not arrive costs that page and no more. What these
 // guard is that every route — a notebook's PDF and bitmaps, an annotated
@@ -43,11 +44,16 @@ extension FetchFailure {
     var spooling: PageSpool.Configuration? { self == .afterFirst ? nil : .standard }
 }
 
+/// The error every simulated fetch failure throws.
 struct Unreachable: Error {}
 
+/// Counts the fetches of each page and notes whether a hanging one has begun.
 private final class FetchCounts: @unchecked Sendable {
+    /// Guards the counts and the flag.
     private let lock = NSLock()
+    /// The fetches made so far, by page name.
     private var counts: [String: Int] = [:]
+    /// Whether a fetch that hangs has begun.
     private var started = false
 
     /// The number of this fetch of `name`, from one.
@@ -58,18 +64,27 @@ private final class FetchCounts: @unchecked Sendable {
         }
     }
 
+    /// Records that a hanging fetch has begun.
     func markStarted() { lock.withLock { started = true } }
+    /// Whether a hanging fetch has begun.
     var hasStarted: Bool { lock.withLock { started } }
 }
 
+/// A blob source that fails the pages it is told to, in the way it is told to.
 private struct FlakyBlobs: PageBlobs {
+    /// The bytes of every file, by hash.
     let blobs: [String: Data]
+    /// How each named page fails; a page not named is fetched normally.
     let failures: [String: FetchFailure]
+    /// The fetches counted by page name.
     let counts = FetchCounts()
+    /// A file handed out for the original PDF in place of one written from `blobs`.
     var originalFile: BlobFile?
 
+    /// Returns the page's bytes, or fails as `failures` says for its name.
     func data(hash: String, name: String, owner: String?) async throws -> Data {
         let attempt = counts.next(name)
+
         switch failures[name] {
         case .always?:
             throw Unreachable()
@@ -79,19 +94,24 @@ private struct FlakyBlobs: PageBlobs {
             throw CancellationError()
         case .hangUntilCancelled?:
             counts.markStarted()
+
             do {
                 try await Task.sleep(for: .seconds(60))
             } catch {
                 throw URLError(.cancelled)
             }
+
             throw Unreachable()
         default:
             break
         }
+
         guard let bytes = blobs[hash] else { throw RenderError.malformedPage(name) }
+
         return bytes
     }
 
+    /// Returns a temporary file holding the bytes of `hash`, or `originalFile` where one is set.
     func file(
         hash: String,
         name: String,
@@ -100,7 +120,9 @@ private struct FlakyBlobs: PageBlobs {
         onProgress: @escaping @Sendable (Int64, Int64) -> Void
     ) async throws -> BlobFile {
         if let originalFile { return originalFile }
+
         guard let bytes = blobs[hash] else { throw RenderError.malformedPage(name) }
+
         let url = FileManager.default.temporaryDirectory.appending(path: "rmrender-flaky-\(UUID().uuidString).pdf")
         try bytes.write(to: url)
         return BlobFile(url: url, isTemporary: true)
@@ -109,13 +131,18 @@ private struct FlakyBlobs: PageBlobs {
 
 /// What one render reported, through the callbacks.
 private final class Tallies: @unchecked Sendable {
+    /// Guards the values.
     private let lock = NSLock()
+    /// The numbers each callback was called with, by callback name.
     private var values: [String: [Int]] = [:]
 
+    /// Records a call of the callback `name` with `value`.
     func note(_ name: String, _ value: Int) { lock.withLock { values[name, default: []].append(value) } }
+    /// The values the callback `name` was called with, in order.
     func calls(_ name: String) -> [Int] { lock.withLock { values[name] ?? [] } }
 }
 
+/// Builds an index of `files` and the store of their bytes by hash.
 private func document(_ files: [(name: String, bytes: Data)]) -> (index: DocumentFiles, blobs: [String: Data]) {
     var store: [String: Data] = [:]
     let entries = files.map { file in
@@ -126,43 +153,54 @@ private func document(_ files: [(name: String, bytes: Data)]) -> (index: Documen
     return (DocumentFiles(files: entries), store)
 }
 
+/// A page with a stroke whose position depends on `seed`, so that pages differ.
 private func inkedPage(_ seed: Int) -> Data {
-    makePage(points: (0...12).map {
-        StrokeSample(x: Float(-500 + $0 * 70 + seed), y: Float(200 + seed * 11 + $0 * 9), width: 20)
-    })
+    makePage(
+        points: (0...12).map {
+            StrokeSample(x: Float(-500 + $0 * 70 + seed), y: Float(200 + seed * 11 + $0 * 9), width: 20)
+        })
 }
 
+/// The `.content` of pages `ids`, with a redirection to the original and a template where asked.
 private func cPages(_ ids: [String], redirs: Bool = false, template: String? = nil) -> Data {
     let records = ids.enumerated().map { position, id in
         var fields = [#""id": "\#(id)""#]
+
         if redirs { fields.append(#""redir": {"timestamp": "1:2", "value": \#(position)}"#) }
+
         if let template { fields.append(#""template": {"timestamp": "1:2", "value": "\#(template)"}"#) }
+
         return "{\(fields.joined(separator: ", "))}"
     }
     return Data(#"{"formatVersion": 2, "cPages": {"pages": [\#(records.joined(separator: ", "))]}}"#.utf8)
 }
 
+/// A PDF of `pages` small pages, each with a square at its own place.
 private func originalPDF(pages: Int) throws -> Data {
     let data = NSMutableData()
     let consumer = try #require(CGDataConsumer(data: data as CFMutableData))
     var box = CGRect(x: 0, y: 0, width: 300, height: 400)
     let context = try #require(CGContext(consumer: consumer, mediaBox: &box, nil))
+
     for page in 0..<pages {
         context.beginPDFPage(nil)
         context.setFillColor(gray: 0.5, alpha: 1)
         context.fill(CGRect(x: 20 + page, y: 20, width: 30, height: 30))
         context.endPDFPage()
     }
+
     context.closePDF()
     return data as Data
 }
 
+/// Renders each page of `pdf` onto white and returns its RGBA bytes.
 private func pixels(_ pdf: Data) throws -> [[UInt8]] {
     let document = try #require(CGDataProvider(data: pdf as CFData).flatMap(CGPDFDocument.init))
     return try (1...max(document.numberOfPages, 1)).map { number in
         let page = try #require(document.page(at: number))
         let box = page.getBoxRect(.mediaBox)
-        let width = Int(box.width.rounded()), height = Int(box.height.rounded())
+        let width = Int(box.width.rounded())
+        let height = Int(box.height.rounded())
         let context = try #require(
             CGContext(
                 data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
@@ -178,10 +216,12 @@ private func pixels(_ pdf: Data) throws -> [[UInt8]] {
     }
 }
 
+/// The raw bytes behind `image`.
 private func bitmap(_ image: CGImage) throws -> Data {
     try #require(image.dataProvider?.data) as Data
 }
 
+/// A unique path for an output PDF.
 private func temporaryPDF() -> URL {
     FileManager.default.temporaryDirectory.appending(path: "rmrender-failure-\(UUID().uuidString).pdf")
 }
@@ -191,6 +231,7 @@ private func temporaryPDF() -> URL {
 private let pageCount = 10
 private let lost = 4
 
+/// The files of a notebook of `pageCount` pages on `template`, with page `torn` unreadable if given.
 private func notebook(tearing torn: Int? = nil, template: String = "Isometric") -> [(name: String, bytes: Data)] {
     let ids = (0..<pageCount).map { "p\($0)" }
     return (0..<pageCount).map { page in
@@ -205,6 +246,7 @@ private func ruledNotebook() -> [(name: String, bytes: Data)] {
     return notebook(template: "Fixture Lines")
 }
 
+/// The files of an annotated document of `pageCount` pages, with page `torn` unreadable if given.
 private func annotated(tearing torn: Int? = nil) throws -> [(name: String, bytes: Data)] {
     let ids = (0..<pageCount).map { "p\($0)" }
     return [("doc.pdf", try originalPDF(pages: pageCount)), ("doc.content", cPages(ids, redirs: true))]
@@ -215,12 +257,17 @@ private func annotated(tearing torn: Int? = nil) throws -> [(name: String, bytes
 
 // MARK: - Notebooks
 
-@Test("A notebook page whose bytes do not arrive is drawn as an unreadable one, and told once as unfetched",
-      arguments: [FetchFailure.always, .afterFirst])
+/// Fails the fetch of one page's `.rm` for each failure kind and renders a notebook PDF with
+/// `unfetchedPages: .blank`, expecting one unfetched report, no unreadable one, and pixels equal to
+/// a render of the same notebook with that page torn, to memory and to a file.
+@Test(
+    "A notebook page whose bytes do not arrive is drawn as an unreadable one, and told once as unfetched",
+    arguments: [FetchFailure.always, .afterFirst])
 func notebookPDFLosesOnlyTheUnfetchedPage(_ failure: FetchFailure) async throws {
     let (index, store) = document(notebook())
     let tallies = Tallies()
-    let renderer = NotebookRenderer(blobs: FlakyBlobs(blobs: store, failures: ["doc/p\(lost).rm": failure]), spooling: failure.spooling)
+    let renderer = NotebookRenderer(
+        blobs: FlakyBlobs(blobs: store, failures: ["doc/p\(lost).rm": failure]), spooling: failure.spooling)
     let pdf = try await renderer.renderPDF(
         documentID: "doc", index: index, unfetchedPages: .blank,
         onUnfetched: { tallies.note("unfetched", $0) },
@@ -237,9 +284,13 @@ func notebookPDFLosesOnlyTheUnfetchedPage(_ failure: FetchFailure) async throws 
 
     // The file route draws the same pages and tells the same news.
     let output = temporaryPDF()
+
     defer { try? FileManager.default.removeItem(at: output) }
+
     let fileTallies = Tallies()
-    try await NotebookRenderer(blobs: FlakyBlobs(blobs: store, failures: ["doc/p\(lost).rm": failure]), spooling: failure.spooling).renderPDF(
+    try await NotebookRenderer(
+        blobs: FlakyBlobs(blobs: store, failures: ["doc/p\(lost).rm": failure]), spooling: failure.spooling
+    ).renderPDF(
         documentID: "doc", index: index, to: output, unfetchedPages: .blank,
         onUnfetched: { fileTallies.note("unfetched", $0) }
     )
@@ -247,6 +298,9 @@ func notebookPDFLosesOnlyTheUnfetchedPage(_ failure: FetchFailure) async throws 
     #expect(try pixels(Data(contentsOf: output)) == pixels(reference))
 }
 
+/// Fails one page's fetch permanently and renders the notebook's bitmaps and its parse, expecting
+/// one unfetched report, a bitmap for every page, `unfetched` and `unreadable` both [lost], and
+/// bitmaps equal to the torn-page reference.
 @Test("A notebook's bitmaps and its parse carry an unfetched page as an unreadable sheet, and name it")
 func notebookImagesLoseOnlyTheUnfetchedPage() async throws {
     let (index, store) = document(notebook())
@@ -271,20 +325,27 @@ func notebookImagesLoseOnlyTheUnfetchedPage() async throws {
 
 // MARK: - Annotated documents
 
-@Test("An annotated page whose marks do not arrive goes out without them, overlaid or redrawn",
-      arguments: [FetchFailure.always, .afterFirst], [true, false])
+/// Fails one page's marks and renders the annotated document overlaid or redrawn with `.blank`,
+/// expecting one unfetched report and pixels equal to the render with that page torn, the overlay
+/// keeping the original's bytes as a prefix.
+@Test(
+    "An annotated page whose marks do not arrive goes out without them, overlaid or redrawn",
+    arguments: [FetchFailure.always, .afterFirst], [true, false])
 func annotatedLosesOnlyTheUnfetchedMarks(_ failure: FetchFailure, overlay: Bool) async throws {
     let files = try annotated()
     let (index, store) = document(files)
     let tallies = Tallies()
     let output = temporaryPDF()
     let reference = temporaryPDF()
+
     defer {
         try? FileManager.default.removeItem(at: output)
         try? FileManager.default.removeItem(at: reference)
     }
+
     try await AnnotatedPDFRenderer(
-        blobs: FlakyBlobs(blobs: store, failures: ["doc/p\(lost).rm": failure]), nativeRunPages: AnnotatedPDFRenderer.nativeRunPages,
+        blobs: FlakyBlobs(blobs: store, failures: ["doc/p\(lost).rm": failure]),
+        nativeRunPages: AnnotatedPDFRenderer.nativeRunPages,
         spooling: failure.spooling
     ).renderPDF(
         documentID: "doc", index: index, to: output, allowOverlay: overlay, unfetchedPages: .blank,
@@ -307,6 +368,8 @@ func annotatedLosesOnlyTheUnfetchedMarks(_ failure: FetchFailure, overlay: Bool)
     }
 }
 
+/// Asks `marks(documentID:index:)` for a document whose page fetch always fails and expects the
+/// `Unreachable` error rather than a list missing that page.
 @Test("Where the marks are is not answered with marks that did not arrive")
 func marksStayStrict() async throws {
     let (index, store) = document(try annotated())
@@ -318,8 +381,12 @@ func marksStayStrict() async throws {
 
 // MARK: - Cancellation
 
-@Test("A cancellation answered by a fetch still ends every route, whatever is asked of unfetched pages",
-      arguments: [UnfetchedPagePolicy.placeholder, .blank, .strict])
+/// Makes the page fetch answer with a cancellation and expects `CancellationError` from the
+/// notebook render, its images and the annotated render under the given policy, with no output file
+/// left.
+@Test(
+    "A cancellation answered by a fetch still ends every route, whatever is asked of unfetched pages",
+    arguments: [UnfetchedPagePolicy.placeholder, .blank, .strict])
 func cancellationFromAFetchEndsTheRender(_ policy: UnfetchedPagePolicy) async throws {
     let failures: [String: FetchFailure] = ["doc/p\(lost).rm": .cancellation]
     let (notebookIndex, notebookStore) = document(notebook())
@@ -332,6 +399,7 @@ func cancellationFromAFetchEndsTheRender(_ policy: UnfetchedPagePolicy) async th
             .renderImages(documentID: "doc", index: notebookIndex, unfetchedPages: policy)
     }
     let (index, store) = document(try annotated())
+
     for overlay in [true, false] {
         let output = temporaryPDF()
         await #expect(throws: CancellationError.self) {
@@ -343,8 +411,11 @@ func cancellationFromAFetchEndsTheRender(_ policy: UnfetchedPagePolicy) async th
     }
 }
 
-@Test("Cancelling a render whose fetch is in flight ends it, whatever error the transport answers with",
-      arguments: [UnfetchedPagePolicy.placeholder, .blank, .strict])
+/// Cancels the task of a render while the page fetch hangs and expects an error from the notebook
+/// and the annotated render, no unfetched report, and no output file.
+@Test(
+    "Cancelling a render whose fetch is in flight ends it, whatever error the transport answers with",
+    arguments: [UnfetchedPagePolicy.placeholder, .blank, .strict])
 func cancellingTheCallerEndsTheRender(_ policy: UnfetchedPagePolicy) async throws {
     let failures: [String: FetchFailure] = ["doc/p\(lost).rm": .hangUntilCancelled]
     let (notebookIndex, notebookStore) = document(notebook())
@@ -357,7 +428,9 @@ func cancellingTheCallerEndsTheRender(_ policy: UnfetchedPagePolicy) async throw
             onUnfetched: { notebookTallies.note("unfetched", $0) }
         )
     }
+
     while !notebookBlobs.counts.hasStarted { await Task.yield() }
+
     notebookRender.cancel()
     await #expect(throws: (any Error).self) { try await notebookRender.value }
     #expect(notebookTallies.calls("unfetched").isEmpty)
@@ -373,7 +446,9 @@ func cancellingTheCallerEndsTheRender(_ policy: UnfetchedPagePolicy) async throw
             onUnfetched: { tallies.note("unfetched", $0) }
         )
     }
+
     while !blobs.counts.hasStarted { await Task.yield() }
+
     render.cancel()
     await #expect(throws: (any Error).self) { try await render.value }
     #expect(tallies.calls("unfetched").isEmpty)
@@ -388,6 +463,8 @@ func cancellingTheCallerEndsTheRender(_ policy: UnfetchedPagePolicy) async throw
     #expect(!FileManager.default.fileExists(atPath: output.path))
 }
 
+/// Renders an annotated document whose `doc.pdf` is absent and expects a `RenderError`, not a
+/// placeholder.
 @Test("A missing original is still the whole render's failure")
 func missingOriginalStillFails() async throws {
     let files = try annotated().filter { $0.name != "doc.pdf" }
@@ -403,17 +480,21 @@ func missingOriginalStillFails() async throws {
 
 /// A page of a PDF or a bitmap as pixels, white under everything.
 private struct Raster: Equatable {
+    /// The width in pixels.
     let width: Int
+    /// The height in pixels.
     let height: Int
     /// RGBA, a row after another, from the top.
     let bytes: [UInt8]
 
+    /// Creates a raster from its size and bytes.
     init(width: Int, height: Int, bytes: [UInt8]) {
         self.width = width
         self.height = height
         self.bytes = bytes
     }
 
+    /// Draws `image` onto white and takes its pixels.
     init(_ image: CGImage) throws {
         let context = try #require(
             CGContext(
@@ -431,12 +512,14 @@ private struct Raster: Equatable {
         )
     }
 
+    /// The rasters of the pages of `pdf`.
     static func pages(_ pdf: Data) throws -> [Raster] {
         let document = try #require(CGDataProvider(data: pdf as CFData).flatMap(CGPDFDocument.init))
         return try (1...max(document.numberOfPages, 1)).map { number in
             let page = try #require(document.page(at: number))
             let box = page.getBoxRect(.mediaBox)
-            let width = Int(box.width.rounded()), height = Int(box.height.rounded())
+            let width = Int(box.width.rounded())
+            let height = Int(box.height.rounded())
             let context = try #require(
                 CGContext(
                     data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
@@ -448,7 +531,9 @@ private struct Raster: Equatable {
             context.translateBy(x: -box.minX, y: -box.minY)
             context.drawPDFPage(page)
             let buffer = try #require(context.data).bindMemory(to: UInt8.self, capacity: width * height * 4)
-            return Raster(width: width, height: height, bytes: Array(UnsafeBufferPointer(start: buffer, count: width * height * 4)))
+            return Raster(
+                width: width, height: height,
+                bytes: Array(UnsafeBufferPointer(start: buffer, count: width * height * 4)))
         }
     }
 
@@ -456,11 +541,13 @@ private struct Raster: Equatable {
     /// the width high and three fifths of it wide — room around the label's
     /// own box on every side.
     func isLabel(x: Int, y: Int) -> Bool {
-        let middle = Double(height) / 2, band = Double(width) * 0.1
+        let middle = Double(height) / 2
+        let band = Double(width) * 0.1
         return Double(x) > Double(width) * 0.2 && Double(x) < Double(width) * 0.8
             && abs(Double(y) - middle) < band
     }
 
+    /// The RGBA bytes of the pixel at (`x`, `y`).
     func pixel(x: Int, y: Int) -> ArraySlice<UInt8> {
         let start = (y * width + x) * 4
         return bytes[start..<start + 4]
@@ -470,11 +557,13 @@ private struct Raster: Equatable {
     /// the letters.
     var letters: Int {
         var count = 0
+
         for y in 0..<height {
             for x in 0..<width where isLabel(x: x, y: y) && pixel(x: x, y: y).prefix(3).allSatisfy({ $0 < 128 }) {
                 count += 1
             }
         }
+
         return count
     }
 
@@ -485,6 +574,7 @@ private struct Raster: Equatable {
                 return false
             }
         }
+
         return true
     }
 
@@ -492,15 +582,18 @@ private struct Raster: Equatable {
     /// band.
     func matchesOutsideLabel(_ other: Raster) -> Bool {
         guard width == other.width, height == other.height else { return false }
+
         for y in 0..<height {
             for x in 0..<width where !isLabel(x: x, y: y) && pixel(x: x, y: y) != other.pixel(x: x, y: y) {
                 return false
             }
         }
+
         return true
     }
 }
 
+/// Runs `body` and returns the page fetch error it throws, recording an issue if it throws anything else or nothing.
 private func pageFetchError(_ body: () async throws -> Void) async -> PageFetchError? {
     do {
         try await body()
@@ -510,31 +603,42 @@ private func pageFetchError(_ body: () async throws -> Void) async -> PageFetchE
         Issue.record("failed with \(error) rather than PageFetchError")
         return nil
     }
+
     Issue.record("did not fail")
     return nil
 }
 
-@Test("A notebook page whose bytes do not arrive is drawn with the label alone, on a plain sheet, by default",
-      arguments: [FetchFailure.always, .afterFirst])
+/// Renders a ruled notebook whose one page fetch fails and expects every other page equal to the
+/// blank-policy render, the lost page the same size with over 200 label pixels and a plain sheet
+/// outside the label.
+@Test(
+    "A notebook page whose bytes do not arrive is drawn with the label alone, on a plain sheet, by default",
+    arguments: [FetchFailure.always, .afterFirst])
 func notebookPDFDrawsThePlaceholder(_ failure: FetchFailure) async throws {
     let (index, store) = document(ruledNotebook())
     let failures = ["doc/p\(lost).rm": failure]
     let tallies = Tallies()
-    let pdf = try await NotebookRenderer(blobs: FlakyBlobs(blobs: store, failures: failures), spooling: failure.spooling).renderPDF(
+    let pdf = try await NotebookRenderer(
+        blobs: FlakyBlobs(blobs: store, failures: failures), spooling: failure.spooling
+    ).renderPDF(
         documentID: "doc", index: index,
         onUnfetched: { tallies.note("unfetched", $0) },
         onUnreadable: { tallies.note("unreadable", $0) }
     )
     #expect(tallies.calls("unfetched") == [1])
     #expect(tallies.calls("unreadable").isEmpty)
-    let blank = try await NotebookRenderer(blobs: FlakyBlobs(blobs: store, failures: failures), spooling: failure.spooling)
-        .renderPDF(documentID: "doc", index: index, unfetchedPages: .blank)
+    let blank = try await NotebookRenderer(
+        blobs: FlakyBlobs(blobs: store, failures: failures), spooling: failure.spooling
+    )
+    .renderPDF(documentID: "doc", index: index, unfetchedPages: .blank)
 
-    let pages = try Raster.pages(pdf), blankPages = try Raster.pages(blank)
+    let pages = try Raster.pages(pdf)
+    let blankPages = try Raster.pages(blank)
     #expect(pages.count == pageCount)
     for page in 0..<pageCount where page != lost {
         #expect(pages[page] == blankPages[page], "page \(page)")
     }
+
     let placeholder = pages[lost]
     #expect(placeholder.width == blankPages[lost].width && placeholder.height == blankPages[lost].height)
     #expect(placeholder.letters > 200)
@@ -544,21 +648,28 @@ func notebookPDFDrawsThePlaceholder(_ failure: FetchFailure) async throws {
 
     // The file route draws the same.
     let output = temporaryPDF()
+
     defer { try? FileManager.default.removeItem(at: output) }
+
     let fileTallies = Tallies()
-    try await NotebookRenderer(blobs: FlakyBlobs(blobs: store, failures: failures), spooling: failure.spooling).renderPDF(
-        documentID: "doc", index: index, to: output, unfetchedPages: .placeholder,
-        onUnfetched: { fileTallies.note("unfetched", $0) }
-    )
+    try await NotebookRenderer(blobs: FlakyBlobs(blobs: store, failures: failures), spooling: failure.spooling)
+        .renderPDF(
+            documentID: "doc", index: index, to: output, unfetchedPages: .placeholder,
+            onUnfetched: { fileTallies.note("unfetched", $0) }
+        )
     #expect(fileTallies.calls("unfetched") == [1])
     #expect(try Raster.pages(Data(contentsOf: output)) == pages)
 }
 
+/// Renders the bitmaps of a ruled notebook with one failed fetch, in colour and in grey, and
+/// expects the lost page to hold the label on a plain sheet at the same bit depth, the other pages
+/// equal to the blank render, and a single-page window to draw the label too.
 @Test("A notebook's bitmaps carry the label where the bytes did not arrive, in colour and in grey")
 func notebookImagesDrawThePlaceholder() async throws {
     let (index, store) = document(ruledNotebook())
     let blobs = FlakyBlobs(blobs: store, failures: ["doc/p\(lost).rm": .always])
     let renderer = NotebookRenderer(blobs: blobs)
+
     for grayscale in [false, true] {
         let tallies = Tallies()
         let images = try await renderer.renderImages(
@@ -572,6 +683,7 @@ func notebookImagesDrawThePlaceholder() async throws {
         for page in 0..<pageCount where page != lost {
             #expect(try bitmap(images[page]) == bitmap(blank[page]), "page \(page)")
         }
+
         let placeholder = try Raster(images[lost])
         #expect(placeholder.width == blank[lost].width && placeholder.height == blank[lost].height)
         #expect(placeholder.letters > 200)
@@ -607,16 +719,20 @@ func notebookImagesDrawThePlaceholder() async throws {
     #expect(try bitmap(try #require(ink[lost])) == bitmap(try #require(blankInk[lost])))
 }
 
-@Test("Strict: a notebook whose page did not arrive is not drawn, and the error names the page",
-      arguments: [FetchFailure.always, .afterFirst])
+/// Renders with `.strict` and one failed page fetch and expects a page fetch error naming page
+/// `lost` and id "p\(lost)" and wrapping `Unreachable`, no unfetched report, and no output file.
+@Test(
+    "Strict: a notebook whose page did not arrive is not drawn, and the error names the page",
+    arguments: [FetchFailure.always, .afterFirst])
 func notebookStrictFails(_ failure: FetchFailure) async throws {
     let (index, store) = document(notebook())
     let failures = ["doc/p\(lost).rm": failure]
     let tallies = Tallies()
     let error = await pageFetchError {
-        _ = try await NotebookRenderer(blobs: FlakyBlobs(blobs: store, failures: failures), spooling: failure.spooling).renderPDF(
-            documentID: "doc", index: index, unfetchedPages: .strict, onUnfetched: { tallies.note("unfetched", $0) }
-        )
+        _ = try await NotebookRenderer(blobs: FlakyBlobs(blobs: store, failures: failures), spooling: failure.spooling)
+            .renderPDF(
+                documentID: "doc", index: index, unfetchedPages: .strict, onUnfetched: { tallies.note("unfetched", $0) }
+            )
     }
     #expect(error?.page == lost)
     #expect(error?.pageID == "p\(lost)")
@@ -625,11 +741,14 @@ func notebookStrictFails(_ failure: FetchFailure) async throws {
     #expect(tallies.calls("unfetched").isEmpty)
 
     let output = temporaryPDF()
+
     defer { try? FileManager.default.removeItem(at: output) }
+
     let fileError = await pageFetchError {
-        try await NotebookRenderer(blobs: FlakyBlobs(blobs: store, failures: failures), spooling: failure.spooling).renderPDF(
-            documentID: "doc", index: index, to: output, unfetchedPages: .strict
-        )
+        try await NotebookRenderer(blobs: FlakyBlobs(blobs: store, failures: failures), spooling: failure.spooling)
+            .renderPDF(
+                documentID: "doc", index: index, to: output, unfetchedPages: .strict
+            )
     }
     #expect(fileError?.page == lost)
     #expect(!FileManager.default.fileExists(atPath: output.path))
@@ -637,26 +756,35 @@ func notebookStrictFails(_ failure: FetchFailure) async throws {
     // A parse fetches a page once: only a first fetch that fails fails it.
     if failure == .always {
         let imageError = await pageFetchError {
-            _ = try await NotebookRenderer(blobs: FlakyBlobs(blobs: store, failures: failures), spooling: failure.spooling).renderImages(
+            _ = try await NotebookRenderer(
+                blobs: FlakyBlobs(blobs: store, failures: failures), spooling: failure.spooling
+            ).renderImages(
                 documentID: "doc", index: index, unfetchedPages: .strict
             )
         }
         #expect(imageError?.page == lost)
         let parseError = await pageFetchError {
-            _ = try await NotebookRenderer(blobs: FlakyBlobs(blobs: store, failures: failures), spooling: failure.spooling)
-                .parsed(documentID: "doc", index: index, unfetchedPages: .strict)
+            _ = try await NotebookRenderer(
+                blobs: FlakyBlobs(blobs: store, failures: failures), spooling: failure.spooling
+            )
+            .parsed(documentID: "doc", index: index, unfetchedPages: .strict)
         }
         #expect(parseError?.page == lost)
         let inkError = await pageFetchError {
-            _ = try await NotebookRenderer(blobs: FlakyBlobs(blobs: store, failures: failures), spooling: failure.spooling)
-                .renderInkImages(documentID: "doc", index: index, pages: [0], unfetchedPages: .strict)
+            _ = try await NotebookRenderer(
+                blobs: FlakyBlobs(blobs: store, failures: failures), spooling: failure.spooling
+            )
+            .renderInkImages(documentID: "doc", index: index, pages: [0], unfetchedPages: .strict)
         }
         #expect(inkError?.page == lost)
     }
 }
 
-@Test("A page that would not parse is drawn as it always was, whatever is asked of unfetched pages",
-      arguments: [UnfetchedPagePolicy.placeholder, .blank, .strict])
+/// Renders a notebook with one page torn so it does not parse, under each policy, and expects no
+/// unfetched report and pixels equal to the blank-policy render.
+@Test(
+    "A page that would not parse is drawn as it always was, whatever is asked of unfetched pages",
+    arguments: [UnfetchedPagePolicy.placeholder, .blank, .strict])
 func unreadablePagesAreNotPlaceholders(_ policy: UnfetchedPagePolicy) async throws {
     let (index, store) = document(notebook(tearing: lost))
     let tallies = Tallies()
@@ -669,8 +797,11 @@ func unreadablePagesAreNotPlaceholders(_ policy: UnfetchedPagePolicy) async thro
     #expect(try pixels(pdf) == pixels(blank))
 }
 
-@Test("An annotated page whose marks do not arrive goes out as the original's page with the label over it",
-      arguments: [FetchFailure.always, .afterFirst], [true, false])
+/// Renders an annotated document with one failed marks fetch, overlaid or redrawn, and expects one
+/// unfetched report and that page to be the original's with the label drawn over it.
+@Test(
+    "An annotated page whose marks do not arrive goes out as the original's page with the label over it",
+    arguments: [FetchFailure.always, .afterFirst], [true, false])
 func annotatedDrawsThePlaceholder(_ failure: FetchFailure, overlay: Bool) async throws {
     let files = try annotated()
     let (index, store) = document(files)
@@ -678,10 +809,12 @@ func annotatedDrawsThePlaceholder(_ failure: FetchFailure, overlay: Bool) async 
     let tallies = Tallies()
     let output = temporaryPDF()
     let blank = temporaryPDF()
+
     defer {
         try? FileManager.default.removeItem(at: output)
         try? FileManager.default.removeItem(at: blank)
     }
+
     try await AnnotatedPDFRenderer(
         blobs: FlakyBlobs(blobs: store, failures: failures), nativeRunPages: AnnotatedPDFRenderer.nativeRunPages,
         spooling: failure.spooling
@@ -699,11 +832,13 @@ func annotatedDrawsThePlaceholder(_ failure: FetchFailure, overlay: Bool) async 
         documentID: "doc", index: index, to: blank, allowOverlay: overlay, unfetchedPages: .blank
     )
     let written = try Data(contentsOf: output)
-    let pages = try Raster.pages(written), blankPages = try Raster.pages(Data(contentsOf: blank))
+    let pages = try Raster.pages(written)
+    let blankPages = try Raster.pages(Data(contentsOf: blank))
     #expect(pages.count == pageCount)
     for page in 0..<pageCount where page != lost {
         #expect(pages[page] == blankPages[page], "page \(page)")
     }
+
     // The original stays visible around the label, and the label is there.
     #expect(pages[lost].matchesOutsideLabel(blankPages[lost]))
     #expect(!blankPages[lost].isBlankOutsideLabel)
@@ -716,19 +851,25 @@ func annotatedDrawsThePlaceholder(_ failure: FetchFailure, overlay: Bool) async 
     }
 }
 
+/// Fails the marks of a page added on the tablet, which has no redir, and expects a plain sheet
+/// with over 200 label pixels and nothing else drawn.
 @Test("A page added on the tablet whose marks do not arrive is a plain sheet with the label")
 func annotatedAddedPageDrawsThePlaceholder() async throws {
     // Page 4 stands on no original: the document is redrawn.
     let ids = (0..<pageCount).map { "p\($0)" }
     let records = ids.enumerated().map { position, id in
-        position == lost ? #"{"id": "\#(id)"}"# : #"{"id": "\#(id)", "redir": {"timestamp": "1:2", "value": \#(position)}}"#
+        position == lost
+            ? #"{"id": "\#(id)"}"# : #"{"id": "\#(id)", "redir": {"timestamp": "1:2", "value": \#(position)}}"#
     }
     let content = Data(#"{"formatVersion": 2, "cPages": {"pages": [\#(records.joined(separator: ", "))]}}"#.utf8)
-    let files = [("doc.pdf", try originalPDF(pages: pageCount)), ("doc.content", content)]
+    let files =
+        [("doc.pdf", try originalPDF(pages: pageCount)), ("doc.content", content)]
         + (0..<pageCount).map { ("doc/p\($0).rm", inkedPage($0)) }
     let (index, store) = document(files)
     let output = temporaryPDF()
+
     defer { try? FileManager.default.removeItem(at: output) }
+
     try await AnnotatedPDFRenderer(blobs: FlakyBlobs(blobs: store, failures: ["doc/p\(lost).rm": .always]))
         .renderPDF(documentID: "doc", index: index, to: output)
     let page = try Raster.pages(Data(contentsOf: output))[lost]
@@ -736,22 +877,29 @@ func annotatedAddedPageDrawsThePlaceholder() async throws {
     #expect(page.isBlankOutsideLabel)
 }
 
-@Test("Strict: an annotated document whose marks did not arrive is not written, and the error names the page",
-      arguments: [FetchFailure.always, .afterFirst], [true, false])
+/// Renders an annotated document with `.strict` and one failed marks fetch and expects an error
+/// naming page `lost` and id "p\(lost)" wrapping `Unreachable`, no unfetched report, and no output
+/// file.
+@Test(
+    "Strict: an annotated document whose marks did not arrive is not written, and the error names the page",
+    arguments: [FetchFailure.always, .afterFirst], [true, false])
 func annotatedStrictFails(_ failure: FetchFailure, overlay: Bool) async throws {
     let (index, store) = document(try annotated())
     let tallies = Tallies()
     let output = temporaryPDF()
+
     defer { try? FileManager.default.removeItem(at: output) }
+
     let error = await pageFetchError {
         try await AnnotatedPDFRenderer(
-        blobs: FlakyBlobs(blobs: store, failures: ["doc/p\(lost).rm": failure]), nativeRunPages: AnnotatedPDFRenderer.nativeRunPages,
-        spooling: failure.spooling
-    )
-            .renderPDF(
-                documentID: "doc", index: index, to: output, allowOverlay: overlay, unfetchedPages: .strict,
-                onUnfetched: { tallies.note("unfetched", $0) }
-            )
+            blobs: FlakyBlobs(blobs: store, failures: ["doc/p\(lost).rm": failure]),
+            nativeRunPages: AnnotatedPDFRenderer.nativeRunPages,
+            spooling: failure.spooling
+        )
+        .renderPDF(
+            documentID: "doc", index: index, to: output, allowOverlay: overlay, unfetchedPages: .strict,
+            onUnfetched: { tallies.note("unfetched", $0) }
+        )
     }
     #expect(error?.page == lost)
     #expect(error?.pageID == "p\(lost)")
@@ -760,14 +908,20 @@ func annotatedStrictFails(_ failure: FetchFailure, overlay: Bool) async throws {
     #expect(!FileManager.default.fileExists(atPath: output.path))
 }
 
+/// Writes the placeholder pages twice into separate folders and expects every file byte for byte
+/// equal.
 @Test("Placeholders are the same bytes from one render to the next")
 func placeholdersAreRepeatable() async throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: "rmrender-placeholder-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
     defer { try? FileManager.default.removeItem(at: folder) }
-    let first = folder.appending(path: "first"), second = folder.appending(path: "second")
+
+    let first = folder.appending(path: "first")
+    let second = folder.appending(path: "second")
     try await writePlaceholders(into: first)
     try await writePlaceholders(into: second)
+
     for name in placeholderOutputs {
         #expect(
             InkTesting.normalized(try Data(contentsOf: first.appending(path: name)))
@@ -783,6 +937,7 @@ func placeholdersAreRepeatable() async throws {
 /// `placeholdersAreTheSameInEveryProcess` starts.
 private let placeholderOutputKey = "RMRENDER_TEST_PLACEHOLDER_OUTPUT"
 
+/// The files the placeholder tests write.
 private let placeholderOutputs = ["notebook.pdf", "overlay.pdf", "redraw.pdf"]
 
 /// A notebook and an annotated document, overlaid and redrawn, with two
@@ -796,6 +951,7 @@ private func writePlaceholders(into folder: URL) async throws {
         documentID: "doc", index: notebookIndex, to: folder.appending(path: "notebook.pdf")
     )
     let (index, store) = document(try annotated())
+
     for (name, overlay) in [("overlay.pdf", true), ("redraw.pdf", false)] {
         try await AnnotatedPDFRenderer(blobs: FlakyBlobs(blobs: store, failures: failures)).renderPDF(
             documentID: "doc", index: index, to: folder.appending(path: name), allowOverlay: overlay
@@ -803,9 +959,13 @@ private func writePlaceholders(into folder: URL) async throws {
     }
 }
 
-private let placeholderRunnerCanBeRestarted = CommandLine.arguments.first?.hasSuffix("swiftpm-testing-helper") == true
+/// Whether the process can start a second copy of itself, as the test runner does.
+private let placeholderRunnerCanBeRestarted =
+    CommandLine.arguments.first?.hasSuffix("swiftpm-testing-helper") == true
     && CommandLine.arguments.contains("--test-bundle-path")
 
+/// Writes the placeholder pages to the path named by the environment; run only as a child of
+/// `placeholdersAreTheSameInEveryProcess`.
 @Test(
     "The other half of the test below: writes the placeholders where the process that started it says",
     .enabled(if: ProcessInfo.processInfo.environment[placeholderOutputKey] != nil)
@@ -816,6 +976,8 @@ func writePlaceholdersForAnotherProcess() async throws {
     )
 }
 
+/// Writes the placeholders here and in a child process with another hash seed and expects identical
+/// bytes.
 @Test(
     "Placeholders are the same bytes whichever process writes them, and whatever its hash seed",
     .enabled(if: placeholderRunnerCanBeRestarted)
@@ -823,20 +985,25 @@ func writePlaceholdersForAnotherProcess() async throws {
 func placeholdersAreTheSameInEveryProcess() async throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: "rmrender-placeholder-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
     defer { try? FileManager.default.removeItem(at: folder) }
+
     let here = folder.appending(path: "here")
     try await writePlaceholders(into: here)
 
     // The runner started again, asked for the test above alone: twice with
     // a hash seed of its own each time, once with the fixed one.
     var arguments = Array(CommandLine.arguments.dropFirst())
+
     if let filter = arguments.firstIndex(of: "--filter"), filter + 1 < arguments.count {
         arguments.removeSubrange(filter...(filter + 1))
     }
+
     arguments += ["--filter", "writePlaceholdersForAnotherProcess"]
     // A run under a sanitizer carries its runtime beside the test bundle, and
     // a process started from here has to be handed it again.
     var sanitizers: [String] = []
+
     if let bundle = arguments.firstIndex(of: "--test-bundle-path").map({ arguments[$0 + 1] }) {
         let frameworks = URL(fileURLWithPath: bundle).deletingLastPathComponent().deletingLastPathComponent()
             .appending(path: "Frameworks")
@@ -844,14 +1011,20 @@ func placeholdersAreTheSameInEveryProcess() async throws {
         sanitizers = names.filter { $0.hasPrefix("libclang_rt.") && $0.hasSuffix("_osx_dynamic.dylib") }
             .sorted().map { frameworks.appending(path: $0).path }
     }
+
     var written: [URL] = []
+
     for (run, deterministic) in [false, false, true].enumerated() {
         let output = folder.appending(path: "process\(run)")
         var environment = ProcessInfo.processInfo.environment
         environment.removeValue(forKey: "SWIFT_DETERMINISTIC_HASHING")
+
         if deterministic { environment["SWIFT_DETERMINISTIC_HASHING"] = "1" }
+
         environment[placeholderOutputKey] = output.path
+
         if !sanitizers.isEmpty { environment["DYLD_INSERT_LIBRARIES"] = sanitizers.joined(separator: ":") }
+
         let process = Process()
         process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
         process.arguments = arguments
@@ -875,17 +1048,25 @@ func placeholdersAreTheSameInEveryProcess() async throws {
     // the same file.
     for name in placeholderOutputs {
         let expected = InkTesting.normalized(try Data(contentsOf: here.appending(path: name)))
+
         for (run, output) in written.enumerated() {
-            #expect(InkTesting.normalized(try Data(contentsOf: output.appending(path: name))) == expected, "\(name), run \(run)")
+            #expect(
+                InkTesting.normalized(try Data(contentsOf: output.appending(path: name))) == expected,
+                "\(name), run \(run)")
         }
     }
 }
 
-@Test("A directory supplied as a PDF destination keeps its contents", arguments: ["page", "notebook", "copy", "redraw"])
+/// Renders to a path that is a directory holding a file and expects an error and the file's
+/// contents unchanged.
+@Test(
+    "A directory supplied as a PDF destination keeps its contents", arguments: ["page", "notebook", "copy", "redraw"])
 func exportPreservesDirectory(_ route: String) async throws {
     let folder = temporaryPDF()
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+
     defer { try? FileManager.default.removeItem(at: folder) }
+
     let marker = folder.appending(path: "existing")
     let bytes = Data("previous contents".utf8)
     try bytes.write(to: marker)
@@ -905,10 +1086,16 @@ func exportPreservesDirectory(_ route: String) async throws {
     #expect(try Data(contentsOf: marker) == bytes)
 }
 
-@Test("A strict fetch failure while drawing preserves the preceding export", arguments: ["notebook", "overlay", "redraw"])
+/// Fails a page's fetch after the first with `.strict` while exporting over an existing file, for
+/// both notebook and overlay routes, and expects a `PageFetchError` and the previous bytes
+/// untouched.
+@Test(
+    "A strict fetch failure while drawing preserves the preceding export", arguments: ["notebook", "overlay", "redraw"])
 func failedExportPreservesFile(_ route: String) async throws {
     let output = temporaryPDF()
+
     defer { try? FileManager.default.removeItem(at: output) }
+
     let bytes = Data("previous export".utf8)
     try bytes.write(to: output)
     let (index, store) = document(route == "notebook" ? notebook() : try annotated())
@@ -927,6 +1114,8 @@ func failedExportPreservesFile(_ route: String) async throws {
     #expect(try Data(contentsOf: output) == bytes)
 }
 
+/// Cancels the fetch of `doc.content` and expects `CancellationError` from `parsed` and from
+/// `marks`.
 @Test("A cancelled metadata fetch propagates from both document renderers")
 func metadataCancellationPropagates() async throws {
     let (index, store) = document(try annotated())
@@ -939,11 +1128,15 @@ func metadataCancellationPropagates() async throws {
     }
 }
 
+/// Hands the renderer a temporary original whose URL is a directory holding a file and expects a
+/// `RenderError` with the file still in place.
 @Test("Cleaning up a failed PDF download cannot delete a directory supplied by the provider")
 func temporaryOriginalMustBeAFile() async throws {
     let folder = temporaryPDF()
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+
     defer { try? FileManager.default.removeItem(at: folder) }
+
     let marker = folder.appending(path: "existing")
     try Data([42]).write(to: marker)
     let (index, store) = document([("doc.pdf", Data())])
@@ -955,10 +1148,14 @@ func temporaryOriginalMustBeAFile() async throws {
     #expect(try Data(contentsOf: marker) == Data([42]))
 }
 
+/// Exports an unmarked document whose temporary original is the output path itself and expects the
+/// file to still hold the original's bytes.
 @Test("A temporary original at the output path survives an unmarked export")
 func inPlaceTemporaryOriginal() async throws {
     let output = temporaryPDF()
+
     defer { try? FileManager.default.removeItem(at: output) }
+
     let bytes = try originalPDF(pages: 1)
     try bytes.write(to: output)
     let (index, store) = document([("doc.pdf", bytes)])
@@ -967,10 +1164,14 @@ func inPlaceTemporaryOriginal() async throws {
     #expect(try Data(contentsOf: output) == bytes)
 }
 
+/// Replaces an existing 0600 file with a rendered PDF and expects a 1-page PDF whose permissions
+/// are still 0600.
 @Test("Replacing a private PDF preserves its permissions")
 func replacingPrivatePDFKeepsPermissions() throws {
     let output = temporaryPDF()
+
     defer { try? FileManager.default.removeItem(at: output) }
+
     try Data("previous export".utf8).write(to: output)
     try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: output.path)
 
@@ -980,10 +1181,14 @@ func replacingPrivatePDFKeepsPermissions() throws {
     #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
 }
 
+/// Gives a temporary original an https URL for the local file's path and expects the local file
+/// left in place after the render's cleanup.
 @Test("Cleaning up a non-file blob leaves the matching local path alone")
 func temporaryOriginalIgnoresNonFileURL() throws {
     let local = temporaryPDF()
+
     defer { try? FileManager.default.removeItem(at: local) }
+
     let bytes = Data("local contents".utf8)
     try bytes.write(to: local)
     var remote = URLComponents()
@@ -995,11 +1200,15 @@ func temporaryOriginalIgnoresNonFileURL() throws {
     #expect(try Data(contentsOf: local) == bytes)
 }
 
+/// Exports an unmarked document whose original sits behind a symlink and expects the output to be a
+/// copy of the linked PDF's bytes.
 @Test("An unmarked annotated export copies the PDF behind a provider's symlink")
 func unmarkedExportCopiesLinkedOriginal() async throws {
     let folder = temporaryPDF()
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+
     defer { try? FileManager.default.removeItem(at: folder) }
+
     let original = folder.appending(path: "original.pdf")
     let link = folder.appending(path: "link.pdf")
     let output = folder.appending(path: "export.pdf")

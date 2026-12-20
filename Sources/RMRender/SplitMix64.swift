@@ -11,8 +11,10 @@
 /// the published constants below. All arithmetic is on unsigned 64-bit
 /// integers and wraps.
 struct SplitMix64 {
+    /// The generator's state, which each step advances.
     private(set) var state: UInt64
 
+    /// Creates a generator that starts from `seed`.
     init(seed: UInt64) {
         state = seed
     }
@@ -58,6 +60,7 @@ struct SplitMix64 {
 /// two's-complement bits, and `+` wraps. Each grain passes its own `salt`,
 /// so two grains laid over the same unit do not repeat each other.
 enum GrainHash {
+    /// The hash of the grid point (`x`, `y`) under `salt`.
     static func hash(_ x: Int64, _ y: Int64, salt: UInt64) -> UInt64 {
         SplitMix64.mix(SplitMix64.mix(UInt64(bitPattern: x) &+ salt) ^ UInt64(bitPattern: y))
     }
@@ -72,9 +75,13 @@ enum GrainHash {
     /// Not a number reads as nought.
     static func floor(_ value: Double) -> Int64 {
         if value.isNaN { return 0 }
+
         let floored = value.rounded(.down)
+
         if floored >= 0x1p62 { return 1 << 62 }
+
         if floored <= -0x1p62 { return -(1 << 62) }
+
         return Int64(floored)
     }
 }

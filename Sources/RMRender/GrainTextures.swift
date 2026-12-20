@@ -20,6 +20,7 @@ import RMMarks
 final class GrainTextures: Sendable {
     /// The three densities of one pencil, told apart by pressure.
     enum Family: Int, CaseIterable, Sendable {
+        /// The lightest, the base and the hardest density.
         case light, base, hard
 
         /// The resource's suffix: `pencil0-light`, `pencil0`, `pencil0-hard`.
@@ -40,6 +41,7 @@ final class GrainTextures: Sendable {
     /// not read.
     static let variants = 4
 
+    /// The textures, loaded on first use.
     static let shared = GrainTextures()
 
     /// `tiles[family][variant]`, row by row from the top, non-zero where
@@ -51,10 +53,13 @@ final class GrainTextures: Sendable {
     /// non-zero where there is ink.
     private let markers: [[UInt8]]
 
+    /// Loads every tile from the bundle.
     private init() {
         markers = (0..<Self.variants).map { variant in
             let resource = "marker\(variant)"
+
             if let texels = Self.load(resource) { return texels }
+
             // Missing, the ballpoint draws solid: the scratches are a few
             // units in a hundred, the line itself is the point.
             RMRenderLog.templateError("grain texture \(resource) is missing; the ballpoint draws solid")
@@ -63,7 +68,9 @@ final class GrainTextures: Sendable {
         tiles = Family.allCases.map { family in
             (0..<Self.variants).map { variant in
                 let resource = "pencil\(variant)\(family.suffix)"
+
                 if let texels = Self.load(resource) { return texels }
+
                 // A missing tile draws the pencil solid rather than blank:
                 // a band of nothing would hide the user's writing, and the
                 // solid band is the picture this renderer drew before the
@@ -95,28 +102,34 @@ final class GrainTextures: Sendable {
         Bundle.module.url(forResource: resource, withExtension: "png", subdirectory: "Grain") != nil
     }
 
+    /// Reads the bundled tile `resource` as one byte a texel, or `nil` where it is missing or unreadable.
     private static func load(_ resource: String) -> [UInt8]? {
         guard let url = Bundle.module.url(forResource: resource, withExtension: "png", subdirectory: "Grain"),
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
-              image.width == side, image.height == side
+            let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+            let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+            image.width == side, image.height == side
         else { return nil }
+
         var gray = [UInt8](repeating: 0, count: side * side)
         let drawn = gray.withUnsafeMutableBytes { buffer -> Bool in
-            guard let context = CGContext(
-                data: buffer.baseAddress,
-                width: side,
-                height: side,
-                bitsPerComponent: 8,
-                bytesPerRow: side,
-                space: CGColorSpaceCreateDeviceGray(),
-                bitmapInfo: CGImageAlphaInfo.none.rawValue
-            ) else { return false }
+            guard
+                let context = CGContext(
+                    data: buffer.baseAddress,
+                    width: side,
+                    height: side,
+                    bitsPerComponent: 8,
+                    bytesPerRow: side,
+                    space: CGColorSpaceCreateDeviceGray(),
+                    bitmapInfo: CGImageAlphaInfo.none.rawValue
+                )
+            else { return false }
             context.interpolationQuality = .none
             context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
             return true
         }
+
         guard drawn else { return nil }
+
         // The bitmap's rows run from the top while the context counts from
         // the bottom, so the texture reads top-down as the file has it. The
         // tiles are two-valued, black and white; the middle is the threshold

@@ -4,8 +4,9 @@
 
 import Foundation
 import RMLines
-@testable import RMRender
 import Testing
+
+@testable import RMRender
 
 // The measurements and what leans on them must agree.
 //
@@ -18,6 +19,7 @@ import Testing
 /// three families by two flags.
 private let allCuts: [(face: TypeFace, bold: Bool, italic: Bool)] = {
     var cuts: [(TypeFace, Bool, Bool)] = []
+
     for face in [TypeFace.sans, .sansMedium, .serif] {
         for bold in [false, true] {
             for italic in [false, true] {
@@ -25,6 +27,7 @@ private let allCuts: [(face: TypeFace, bold: Bool, italic: Bool)] = {
             }
         }
     }
+
     return cuts
 }()
 
@@ -37,21 +40,25 @@ private let allNonLatinCuts: [(face: TypeFace, bold: Bool, italic: Bool)] = [
     (.serif, false, true),
 ]
 
+/// The resource, fallback and tablet name of every cut, Latin and non-Latin.
 private func namedCuts() -> [(resource: String, fallback: String, tablet: String)] {
     allCuts.map {
         let cut = EmbeddedFonts.cut(face: $0.face, bold: $0.bold, italic: $0.italic)
         return (cut.resource, cut.fallback, cut.tablet)
-    } + allNonLatinCuts.flatMap { cut in
-        // Every script the substitute sets from a file of its own asks for a
-        // width of its own, and the table has to hold a row for each.
-        EmbeddedFonts.NotoScript.allCases.map {
-            EmbeddedFonts.nonLatinCut(
-                face: cut.face, bold: cut.bold, italic: cut.italic, script: $0
-            )
-        }
     }
+        + allNonLatinCuts.flatMap { cut in
+            // Every script the substitute sets from a file of its own asks for a
+            // width of its own, and the table has to hold a row for each.
+            EmbeddedFonts.NotoScript.allCases.map {
+                EmbeddedFonts.nonLatinCut(
+                    face: cut.face, bold: cut.bold, italic: cut.italic, script: $0
+                )
+            }
+        }
 }
 
+/// Takes every Latin and non-Latin cut and expects `Calibration.fontStretch` to hold a row for its
+/// tablet face name.
 @Test("Every cut knows its tablet face, and that face is known")
 func everyCutHasAMeasuredStretch() {
     for named in namedCuts() {
@@ -62,6 +69,7 @@ func everyCutHasAMeasuredStretch() {
     }
 }
 
+/// Expects every key of `Calibration.fontStretch` to be the tablet name of some cut.
 @Test("The stretch table has no rows nobody asks for")
 func noOrphanRowsInTheTable() {
     let used = Set(namedCuts().map(\.tablet))
@@ -71,6 +79,7 @@ func noOrphanRowsInTheTable() {
     #expect(Set(Calibration.fontStretch.keys).subtracting(used).isEmpty)
 }
 
+/// Expects `EmbeddedFonts.ships(font:)` to be true for the resource of every cut.
 @Test("Every cut's file ships in the package")
 func everyCutShipsItsFile() {
     for named in namedCuts() {
@@ -84,6 +93,8 @@ func everyCutShipsItsFile() {
     }
 }
 
+/// Asks the serif stretch for sizes 48 and 60, which are not measured, and expects the rows of
+/// sizes 46 and 64, while an unknown face gives 1.
 @Test("A size outside the table takes the nearest known one, not 1.0")
 func anUnmeasuredSizeTakesTheNearestMeasured() throws {
     // The serif has 46 and 64 known. The tablet sets no size between
@@ -100,6 +111,7 @@ func anUnmeasuredSizeTakesTheNearestMeasured() throws {
     #expect(Calibration.fontStretch(forTabletFace: "reMarkableSans-Thin", size: 32) == 1)
 }
 
+/// Expects the Bold and Medium sans stretch tables to hold a row for size 36.
 @Test("Subheading styles stand on their own measurements, not a neighbour's")
 func subheadingCutsResolveToTheirOwnRows() throws {
     // Bold inside a subheading is the tablet's ExtraBold, and its
@@ -115,6 +127,8 @@ func subheadingCutsResolveToTheirOwnRows() throws {
     }
 }
 
+/// Asks four faces for the size exactly between two measured ones, such as 55 between 46 and 64,
+/// and expects the stretch of the smaller size.
 @Test("Exactly midway between two sizes the tie goes to the smaller")
 func aTieBetweenTwoSizesGoesToTheSmaller() throws {
     // Which of the two neighbours is truer is not known. The rule exists
@@ -138,6 +152,7 @@ func aTieBetweenTwoSizesGoesToTheSmaller() throws {
         let sizes = try #require(Calibration.fontStretch[face])
         #expect(Calibration.fontStretch(forTabletFace: face, size: tie) == sizes[smaller], "\(face)")
     }
+
     // Different keys — different bucket layouts, that is three more walk
     // orders rather than the same four again.
     #expect(Calibration.nearest(in: [1: 0.1, 3: 0.3], to: 2) == 0.1)

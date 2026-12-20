@@ -25,10 +25,15 @@ import RMLines
 /// and an affine transform maps straight edges to straight edges and circles
 /// to circles, so the shape survives it.
 enum StrokeOutline {
+    /// One step of a path.
     enum Element: Sendable, Hashable {
+        /// Starts a subpath at the point.
         case move(CGPoint)
+        /// A straight line to the point.
         case line(CGPoint)
+        /// A cubic curve to a point, with its two control points.
         case curve(control1: CGPoint, control2: CGPoint, to: CGPoint)
+        /// Closes the subpath.
         case close
     }
 
@@ -58,6 +63,7 @@ enum StrokeOutline {
     /// of seams down the middle of a shader stroke.
     static func elements(of stroke: Stroke) -> [Element] {
         let points = stroke.points
+
         guard points.count > 1 else { return [] }
 
         var out: [Element] = []
@@ -74,36 +80,53 @@ enum StrokeOutline {
         // turn.
         var incoming: StrokeDirection?
         for index in 0..<bands {
-            let head = anchors[index], tail = anchors[index + 1]
+            let head = anchors[index]
+            let tail = anchors[index + 1]
+
             guard let direction = directions[index] else { continue }
-            let from = points[head].location, to = points[tail].location
-            let fromHalf = points[head].lineWidth / 2, toHalf = points[tail].lineWidth / 2
+
+            let from = points[head].location
+            let to = points[tail].location
+            let fromHalf = points[head].lineWidth / 2
+            let toHalf = points[tail].lineWidth / 2
             let normal = direction.turnedRight
-            out.append(contentsOf: polygon([
-                from.moved(normal, by: fromHalf),
-                to.moved(normal, by: toHalf),
-                to.moved(normal, by: -toHalf),
-                from.moved(normal, by: -fromHalf),
-            ]))
+            out.append(
+                contentsOf: polygon([
+                    from.moved(normal, by: fromHalf),
+                    to.moved(normal, by: toHalf),
+                    to.moved(normal, by: -toHalf),
+                    from.moved(normal, by: -fromHalf),
+                ]))
+
             if let before = incoming {
-                out.append(contentsOf: polygon(join(at: from, radius: fromHalf, from: before, to: direction, mitred: mitred)))
+                out.append(
+                    contentsOf: polygon(join(at: from, radius: fromHalf, from: before, to: direction, mitred: mitred)))
             }
+
             incoming = direction
         }
+
         guard let first = points.first, let last = points.last else { return out }
 
         // A stroke that goes nowhere has no direction to end in, and is the
         // dot it is.
-        let start = directions.compactMap { $0 }.first, finish = directions.compactMap { $0 }.last
+        let start = directions.compactMap { $0 }.first
+        let finish = directions.compactMap { $0 }.last
+
         guard let start, let finish else {
             out.append(contentsOf: disc(at: first.location, radius: first.lineWidth / 2))
             out.append(contentsOf: disc(at: last.location, radius: last.lineWidth / 2))
             return out
         }
-        out.append(contentsOf: cap(stroke.end, at: first.location, radius: first.lineWidth / 2,
-                                   outward: CGVector(dx: -start.dx, dy: -start.dy)))
-        out.append(contentsOf: cap(stroke.end, at: last.location, radius: last.lineWidth / 2,
-                                   outward: CGVector(dx: finish.dx, dy: finish.dy)))
+
+        out.append(
+            contentsOf: cap(
+                stroke.end, at: first.location, radius: first.lineWidth / 2,
+                outward: CGVector(dx: -start.dx, dy: -start.dy)))
+        out.append(
+            contentsOf: cap(
+                stroke.end, at: last.location, radius: last.lineWidth / 2,
+                outward: CGVector(dx: finish.dx, dy: finish.dy)))
         return out
     }
 
@@ -128,8 +151,11 @@ enum StrokeOutline {
         at centre: CGPoint, radius: Double, from before: StrokeDirection, to after: StrokeDirection, mitred: Bool
     ) -> [CGPoint] {
         guard radius > 0, radius.isFinite else { return [] }
+
         let turn = before.angle(to: after)
+
         guard turn >= leastTurn else { return [] }
+
         // The outer side is the one the stroke turns away from.
         let cross = before.dx * after.dy - before.dy * after.dx
         let side = cross < 0 ? 1.0 : -1.0
@@ -138,17 +164,24 @@ enum StrokeOutline {
         func rim(_ vector: CGVector, _ length: Double) -> CGPoint {
             CGPoint(x: Double(centre.x) + Double(vector.dx) * length, y: Double(centre.y) + Double(vector.dy) * length)
         }
+
         if mitred {
             let reach = 1 / cos(turn / 2)
+
             guard reach.isFinite, reach <= PenTool.lineMiterLimit else {
                 return [centre, rim(rimBefore, radius), rim(rimAfter, radius)]
             }
-            let mx = Double(rimBefore.dx + rimAfter.dx), my = Double(rimBefore.dy + rimAfter.dy)
+
+            let mx = Double(rimBefore.dx + rimAfter.dx)
+            let my = Double(rimBefore.dy + rimAfter.dy)
             let length = (mx * mx + my * my).squareRoot()
+
             guard length > 0 else { return [centre, rim(rimBefore, radius), rim(rimAfter, radius)] }
+
             let tip = rim(CGVector(dx: mx / length, dy: my / length), radius * reach)
             return [centre, rim(rimBefore, radius), tip, rim(rimAfter, radius)]
         }
+
         let startAngle = atan2(Double(rimBefore.dy), Double(rimBefore.dx))
         // The sweep runs from one rim to the other the short way round, which
         // is the way the stroke turned.
@@ -166,28 +199,36 @@ enum StrokeOutline {
     /// area in these coordinates.
     private static func wound(_ corners: [CGPoint]) -> [CGPoint] {
         var area = 0.0
+
         for index in corners.indices {
-            let a = corners[index], b = corners[(index + 1) % corners.count]
+            let a = corners[index]
+            let b = corners[(index + 1) % corners.count]
             area += Double(a.x) * Double(b.y) - Double(b.x) * Double(a.y)
         }
+
         return area > 0 ? corners.reversed() : corners
     }
 
     /// A closed polygon, wound the bands' way.
     private static func polygon(_ corners: [CGPoint]) -> [Element] {
         let corners = wound(corners)
+
         guard let head = corners.first, corners.count >= 3 else { return [] }
+
         return [.move(head)] + corners.dropFirst().map { .line($0) } + [.close]
     }
 
     /// One end of a stroke, as a contour wound the way the bands are.
     private static func cap(_ end: StrokeEnd, at centre: CGPoint, radius: Double, outward: CGVector) -> [Element] {
-        let corners: [CGPoint]? = switch end {
-        case .round: StrokeEnd.roundCap(centre: centre, radius: radius, outward: outward)
-        case .square: StrokeEnd.square(centre: centre, radius: radius, outward: outward)
-        case .butt: nil
-        }
+        let corners: [CGPoint]? =
+            switch end {
+            case .round: StrokeEnd.roundCap(centre: centre, radius: radius, outward: outward)
+            case .square: StrokeEnd.square(centre: centre, radius: radius, outward: outward)
+            case .butt: nil
+            }
+
         guard let corners else { return [] }
+
         return polygon(corners)
     }
 
@@ -205,17 +246,21 @@ enum StrokeOutline {
         var anchors = [0]
         var head = 0
         var tail = 1
+
         while tail < points.count {
             if tail + 1 < points.count,
-               tail - head < longestRun,
-               fits(points, from: head, to: tail + 1) {
+                tail - head < longestRun,
+                fits(points, from: head, to: tail + 1)
+            {
                 tail += 1
                 continue
             }
+
             anchors.append(tail)
             head = tail
             tail += 1
         }
+
         return anchors
     }
 
@@ -234,22 +279,31 @@ enum StrokeOutline {
     private static func fits(_ points: [StrokePoint], from: Int, to: Int) -> Bool {
         let start = points[from].location
         let end = points[to].location
+
         guard let along = StrokeDirection(from: start, to: end) else { return false }
+
         let normal = along.turnedRight
         let span = Double(end.x - start.x) * along.dx + Double(end.y - start.y) * along.dy
+
         guard span > 0 else { return false }
 
         let startWidth = points[from].lineWidth
         let endWidth = points[to].lineWidth
+
         for index in (from + 1)..<to {
             let point = points[index].location
-            let dx = Double(point.x - start.x), dy = Double(point.y - start.y)
+            let dx = Double(point.x - start.x)
+            let dy = Double(point.y - start.y)
+
             // How far off the line, and how far along it.
             if abs(dx * normal.dx + dy * normal.dy) > positionTolerance { return false }
+
             let travelled = (dx * along.dx + dy * along.dy) / span
             let expected = startWidth + (endWidth - startWidth) * min(max(travelled, 0), 1)
+
             if abs(points[index].lineWidth - expected) > widthTolerance { return false }
         }
+
         return true
     }
 
@@ -259,8 +313,10 @@ enum StrokeOutline {
     /// sits on.
     private static func disc(at centre: CGPoint, radius: Double) -> [Element] {
         guard radius > 0 else { return [] }
+
         let pull = radius * circleControl
-        let x = Double(centre.x), y = Double(centre.y)
+        let x = Double(centre.x)
+        let y = Double(centre.y)
         return [
             .move(CGPoint(x: x + radius, y: y)),
             .curve(
@@ -294,18 +350,24 @@ enum StrokeOutline {
 /// points of a stroke are sometimes one and the same point — the tablet
 /// samples faster than a hand moves.
 struct StrokeDirection {
+    /// The horizontal part of the direction.
     let dx: Double
+    /// The vertical part of the direction.
     let dy: Double
 
+    /// Creates the direction from one point to another, or `nil` where they coincide.
     init?(from: CGPoint, to: CGPoint) {
         let dx = Double(to.x - from.x)
         let dy = Double(to.y - from.y)
         let length = (dx * dx + dy * dy).squareRoot()
+
         guard length > 0, length.isFinite else { return nil }
+
         self.dx = dx / length
         self.dy = dy / length
     }
 
+    /// Creates a direction from parts that are already of unit length.
     private init(dx: Double, dy: Double) {
         self.dx = dx
         self.dy = dy
@@ -322,16 +384,20 @@ struct StrokeDirection {
 }
 
 extension CGPoint {
+    /// The point `distance` away along `direction`.
     func moved(_ direction: StrokeDirection, by distance: Double) -> CGPoint {
         CGPoint(x: Double(x) + direction.dx * distance, y: Double(y) + direction.dy * distance)
     }
 
+    /// The distance to `other`.
     func distance(to other: CGPoint) -> Double {
-        let dx = Double(other.x - x), dy = Double(other.y - y)
+        let dx = Double(other.x - x)
+        let dy = Double(other.y - y)
         return (dx * dx + dy * dy).squareRoot()
     }
 }
 
 extension StrokePoint {
+    /// The point as a `CGPoint`.
     var location: CGPoint { CGPoint(x: Double(x), y: Double(y)) }
 }

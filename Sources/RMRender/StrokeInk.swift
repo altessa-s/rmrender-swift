@@ -33,13 +33,16 @@ import RMLines
 /// `@unknown default`.
 @frozen
 public enum StrokeBlend: Sendable, Hashable {
+    /// Painted opaquely over what is under it.
     case normal
+    /// Painted opaquely, darkening what is under it.
     case darken
     /// `Darken` at a quarter — the shader's state. The
     /// shader's own `argb` carries `0x40` in its alpha byte, which is the
     /// 0.251 of this very graphics state.
     case darkenFaint
 
+    /// The opacity the blend paints with.
     public var alpha: Double {
         switch self {
         case .normal, .darken: 1
@@ -51,11 +54,11 @@ public enum StrokeBlend: Sendable, Hashable {
     public var darkens: Bool { self != .normal }
 }
 
-public extension Stroke {
+extension Stroke {
     /// The anchor is spent in the moving: a placed stroke stands in the sheet's
     /// coordinates like any other, and placing it a second time would move it
     /// twice.
-    func placed(x: Double, y: Double) -> Stroke {
+    public func placed(x: Double, y: Double) -> Stroke {
         Stroke(
             tool: tool,
             color: color,
@@ -87,8 +90,9 @@ public extension Stroke {
     /// The average is a single number for a stroke whose width is not one:
     /// see `hasVaryingWidth`, and `StrokePoint.lineWidth` for the width taken
     /// point by point.
-    var lineWidth: Double {
+    public var lineWidth: Double {
         guard !points.isEmpty else { return InkScale.minimumStrokeWidth }
+
         let average = Double(points.reduce(Float(0)) { $0 + $1.width }) / Double(points.count)
         return Self.clamp(average / InkScale.unitsPerRawWidth)
     }
@@ -100,8 +104,9 @@ public extension Stroke {
     /// straight lines and on curves that turn right round. Constant width is
     /// not a stroked path: the pencil and the marker stay filled
     /// (`PenTool.isStroked`).
-    var hasVaryingWidth: Bool {
+    public var hasVaryingWidth: Bool {
         guard let first = points.first?.width else { return false }
+
         return points.contains { $0.width != first }
     }
 
@@ -113,6 +118,7 @@ public extension Stroke {
     /// it says otherwise, and a rounding helper is not part of the API.
     internal static func clamp(_ width: Double) -> Double {
         guard width.isFinite else { return InkScale.minimumStrokeWidth }
+
         return min(
             max(width, InkScale.minimumStrokeWidth),
             InkScale.maximumStrokeWidth
@@ -120,7 +126,7 @@ public extension Stroke {
     }
 }
 
-public extension Stroke {
+extension Stroke {
     /// The stroke with the widths an exported PDF draws, where they are
     /// not the widths the file carries.
     ///
@@ -130,9 +136,11 @@ public extension Stroke {
     /// whatever the file says: its width field does not carry the pressure
     /// the way a ballpoint's does, and the export draws from the pressure.
     /// Every other tool draws at its width and is handed back as it is.
-    var drawn: Stroke {
+    public var drawn: Stroke {
         let scale = Calibration.drawnWidthScale(for: tool)
+
         guard scale != 1 else { return self }
+
         let bristle = tool?.grain == .bristle
         return Stroke(
             tool: tool,
@@ -156,14 +164,14 @@ public extension Stroke {
     }
 }
 
-public extension StrokePoint {
+extension StrokePoint {
     /// The width at this point, in page units.
     ///
     /// The one place the file's number becomes a thickness. The same ratio as
     /// `Stroke.lineWidth`, only not averaged away: the
     /// file may say 18 at the start of a stroke and 27 at its end, and the
     /// average would say 21.4 at both.
-    var lineWidth: Double { Stroke.clamp(Double(width) / InkScale.unitsPerRawWidth) }
+    public var lineWidth: Double { Stroke.clamp(Double(width) / InkScale.unitsPerRawWidth) }
 
     /// The pressure as a share of full, `0…1`.
     ///
@@ -172,8 +180,9 @@ public extension StrokePoint {
     /// the drawing reads that byte back as `pressure / 255`. Held
     /// to the range: a value the file lies about is a pressure it never
     /// measured, not a texture it never had.
-    var pressureShare: Double {
+    public var pressureShare: Double {
         guard pressure.isFinite else { return 0 }
+
         return min(max(Double(pressure) / 255, 0), 1)
     }
 }

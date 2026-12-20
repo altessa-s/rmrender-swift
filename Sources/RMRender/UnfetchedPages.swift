@@ -52,12 +52,14 @@ public struct PageFetchError: Error, CustomStringConvertible {
     /// What `PageBlobs` failed with.
     public let underlying: any Error
 
+    /// Creates the report of a page whose bytes failed to arrive.
     public init(page: Int, pageID: String, underlying: any Error) {
         self.page = page
         self.pageID = pageID
         self.underlying = underlying
     }
 
+    /// A one-line account of the failure.
     public var description: String {
         "the bytes of page \(page) (\(pageID)) did not arrive: \(String(describing: underlying))"
     }
@@ -67,6 +69,7 @@ public struct PageFetchError: Error, CustomStringConvertible {
 /// `UnfetchedPagePolicy.placeholder`, in one place for every route — a
 /// notebook's PDF and bitmaps, an annotated document overlaid or redrawn.
 enum UnfetchedPlaceholder {
+    /// The text a placeholder page shows.
     static let label = "Rendering error"
 
     /// The label's size against the width of the sheet it stands on, so it
@@ -79,6 +82,7 @@ enum UnfetchedPlaceholder {
     /// set in (`EmbeddedFonts.body`), so it embeds the way typed text does.
     static func draw(on sheet: CGRect, in context: CGContext) {
         guard sheet.width > 0, sheet.height > 0 else { return }
+
         let size = sheet.width * sizeOfWidth
         let text = CGColor(gray: 0.25, alpha: 1)
         let string = CFAttributedStringCreate(
@@ -89,9 +93,12 @@ enum UnfetchedPlaceholder {
                 kCTForegroundColorAttributeName: text,
             ] as CFDictionary
         )
+
         guard let string else { return }
+
         let line = CTLineCreateWithAttributedString(string)
-        var ascent: CGFloat = 0, descent: CGFloat = 0
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
         let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, nil))
         let height = ascent + descent
         let box = CGRect(
@@ -122,11 +129,15 @@ enum UnfetchedPlaceholder {
     /// typed text (`AnnotatedPDFRenderer.nativeMarks`).
     static func form(drawingBox: CGRect, mediaBox: CGRect) throws -> Data {
         guard let data = CFDataCreateMutable(nil, 0) else { throw RenderError.pdfContextUnavailable }
+
         var media = mediaBox
+
         guard let consumer = CGDataConsumer(data: data),
-              let context = CGContext(consumer: consumer, mediaBox: &media, nil) else {
+            let context = CGContext(consumer: consumer, mediaBox: &media, nil)
+        else {
             throw RenderError.pdfContextUnavailable
         }
+
         context.beginPDFPage(nil)
         draw(on: drawingBox, in: context)
         context.endPDFPage()

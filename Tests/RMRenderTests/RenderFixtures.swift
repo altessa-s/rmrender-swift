@@ -5,8 +5,9 @@
 import CoreGraphics
 import Foundation
 import RMLines
-@testable import RMRender
 import Testing
+
+@testable import RMRender
 
 // Shared page builders for the render suite.
 //
@@ -15,43 +16,56 @@ import Testing
 // draw them live next door, one file per family, so a calibration
 // of text does not drag the pens and the templates with it.
 
+/// Writes the little-endian primitives of the `.rm` format into a byte array.
 struct FixtureWriter {
+    /// The bytes written so far.
     private(set) var bytes: [UInt8] = []
 
+    /// Appends one byte.
     mutating func append(_ byte: UInt8) { bytes.append(byte) }
 
+    /// Appends a 16-bit integer, low byte first.
     mutating func append(uint16 value: UInt16) {
         bytes.append(UInt8(value & 0xFF))
         bytes.append(UInt8(value >> 8))
     }
 
+    /// Appends a 32-bit integer, low byte first.
     mutating func append(uint32 value: UInt32) {
         for shift in stride(from: 0, to: 32, by: 8) {
             bytes.append(UInt8((value >> UInt32(shift)) & 0xFF))
         }
     }
 
+    /// Appends a 32-bit float as its bit pattern.
     mutating func append(float value: Float) {
         append(uint32: value.bitPattern)
     }
 
+    /// Appends a 64-bit float as its bit pattern, low byte first.
     mutating func append(double value: Double) {
         let pattern = value.bitPattern
+
         for shift in stride(from: 0, to: 64, by: 8) {
             bytes.append(UInt8((pattern >> UInt64(shift)) & 0xFF))
         }
     }
 
+    /// Appends a variable-length integer, seven bits a byte, low group first.
     mutating func append(varuint value: UInt64) {
         var rest = value
+
         repeat {
             var byte = UInt8(rest & 0x7F)
             rest >>= 7
+
             if rest != 0 { byte |= 0x80 }
+
             bytes.append(byte)
         } while rest != 0
     }
 
+    /// Appends a field tag: the field's index above its type.
     mutating func appendTag(index: Int, type: UInt8) {
         append(varuint: UInt64(index) << 4 | UInt64(type))
     }
@@ -63,6 +77,7 @@ struct FixtureWriter {
         append(varuint: 1)
     }
 
+    /// Appends `other` as it is.
     mutating func append(contentsOf other: [UInt8]) {
         bytes.append(contentsOf: other)
     }
@@ -79,9 +94,9 @@ func serviceBlocks() -> [UInt8] {
     func block(type: UInt8, version: UInt8, payload: [UInt8]) -> [UInt8] {
         var writer = FixtureWriter()
         writer.append(uint32: UInt32(payload.count))
-        writer.append(0)                                      // reserved zero
-        writer.append(version)                                // min_version
-        writer.append(version)                                // current_version
+        writer.append(0)  // reserved zero
+        writer.append(version)  // min_version
+        writer.append(version)  // current_version
         writer.append(type)
         writer.append(contentsOf: payload)
         return writer.bytes
@@ -102,12 +117,13 @@ func serviceBlocks() -> [UInt8] {
     var migration = FixtureWriter()
     migration.appendID(index: 1, (author: 1, counter: 1))
     migration.appendTag(index: 2, type: 0x1)
-    migration.append(1)                                       // is_device
+    migration.append(1)  // is_device
     migration.appendTag(index: 3, type: 0x1)
     migration.append(0)
 
     // 0x0A — the page counters: loads, merges, characters, paragraphs, folio.
     var counters = FixtureWriter()
+
     for (index, value) in [1, 0, 0, 0, 0].enumerated() {
         counters.appendTag(index: index + 1, type: 0x4)
         counters.append(uint32: UInt32(value))
@@ -120,9 +136,13 @@ func serviceBlocks() -> [UInt8] {
 
 /// One rectangle of a highlight, in the order the block writes them.
 struct HighlightRect {
+    /// The left edge.
     var x: Double
+    /// The top edge.
     var y: Double
+    /// The width.
     var width: Double
+    /// The height.
     var height: Double
 }
 
@@ -140,6 +160,7 @@ func makeHighlightPage(
 ) -> Data {
     var boxes = FixtureWriter()
     boxes.append(varuint: declaredCount ?? UInt64(rectangles.count))
+
     for rectangle in rectangles {
         boxes.append(double: rectangle.x)
         boxes.append(double: rectangle.y)
@@ -148,38 +169,40 @@ func makeHighlightPage(
     }
 
     var value = FixtureWriter()
-    value.append(0x05)                                    // value type
+    value.append(0x05)  // value type
     value.appendTag(index: 4, type: 0x4)
     value.append(uint32: UInt32(PenColor.yellow.rawValue))
+
     if let text {
         // The words the tablet copied out of the text layer, in the shape
         // the typed text uses: a count, an encoding marker, the bytes.
         var words = FixtureWriter()
         let bytes = Array(text.utf8)
         words.append(varuint: UInt64(bytes.count))
-        words.append(1)                                   // encoding marker
+        words.append(1)  // encoding marker
         words.append(contentsOf: bytes)
         value.appendBlock(index: 5, words.bytes)
     }
+
     value.appendBlock(index: 6, boxes.bytes)
 
     var payload = FixtureWriter()
-    payload.appendID(index: 1, (author: 1, counter: 1))   // parent
-    payload.appendID(index: 2, (author: 1, counter: 2))   // item
-    payload.appendID(index: 3, (author: 0, counter: 0))   // left
-    payload.appendID(index: 4, (author: 0, counter: 0))   // right
+    payload.appendID(index: 1, (author: 1, counter: 1))  // parent
+    payload.appendID(index: 2, (author: 1, counter: 2))  // item
+    payload.appendID(index: 3, (author: 0, counter: 0))  // left
+    payload.appendID(index: 4, (author: 0, counter: 0))  // right
     payload.appendTag(index: 5, type: 0x4)
-    payload.append(uint32: 0)                             // deleted length
+    payload.append(uint32: 0)  // deleted length
     payload.appendBlock(index: 6, value.bytes)
 
     var file = FixtureWriter()
     file.append(contentsOf: Array(RMParser.header.utf8))
     file.append(contentsOf: serviceBlocks())
     file.append(uint32: UInt32(payload.bytes.count))
-    file.append(0)                                        // reserved zero
-    file.append(1)                                        // min_version
-    file.append(2)                                        // current_version
-    file.append(0x03)                                     // SceneGlyphItem
+    file.append(0)  // reserved zero
+    file.append(1)  // min_version
+    file.append(2)  // current_version
+    file.append(0x03)  // SceneGlyphItem
     file.append(contentsOf: payload.bytes)
     return Data(file.bytes)
 }
@@ -190,35 +213,39 @@ func makeHighlightPage(
 func highlightBlock(rectangles: [HighlightRect], color: UInt32, argb: UInt32? = nil, item: UInt64) -> [UInt8] {
     var boxes = FixtureWriter()
     boxes.append(varuint: UInt64(rectangles.count))
+
     for rectangle in rectangles {
         boxes.append(double: rectangle.x)
         boxes.append(double: rectangle.y)
         boxes.append(double: rectangle.width)
         boxes.append(double: rectangle.height)
     }
+
     var value = FixtureWriter()
-    value.append(0x01)                                    // value type
+    value.append(0x01)  // value type
     value.appendTag(index: 4, type: 0x4)
     value.append(uint32: color)
     value.appendBlock(index: 6, boxes.bytes)
+
     if let argb {
         value.appendTag(index: 10, type: 0x4)
         value.append(uint32: argb)
     }
+
     var payload = FixtureWriter()
     payload.appendID(index: 1, (author: 0, counter: 11))  // parent: the root layer
     payload.appendID(index: 2, (author: 2, counter: item))
-    payload.appendID(index: 3, (author: 0, counter: 0))   // left
-    payload.appendID(index: 4, (author: 0, counter: 0))   // right
+    payload.appendID(index: 3, (author: 0, counter: 0))  // left
+    payload.appendID(index: 4, (author: 0, counter: 0))  // right
     payload.appendTag(index: 5, type: 0x4)
-    payload.append(uint32: 0)                             // deleted length
+    payload.append(uint32: 0)  // deleted length
     payload.appendBlock(index: 6, value.bytes)
     var block = FixtureWriter()
     block.append(uint32: UInt32(payload.bytes.count))
-    block.append(0)                                       // reserved zero
-    block.append(1)                                       // min_version
-    block.append(2)                                       // current_version
-    block.append(0x03)                                    // SceneGlyphItem
+    block.append(0)  // reserved zero
+    block.append(1)  // min_version
+    block.append(2)  // current_version
+    block.append(0x03)  // SceneGlyphItem
     block.append(contentsOf: payload.bytes)
     return block.bytes
 }
@@ -231,6 +258,7 @@ func shaderPieceBlock(
     points: [StrokeSample], argb: UInt32, item: UInt64, left: UInt64, source: UInt64
 ) -> [UInt8] {
     var pointBytes = FixtureWriter()
+
     for point in points {
         pointBytes.append(float: point.x)
         pointBytes.append(float: point.y)
@@ -239,8 +267,9 @@ func shaderPieceBlock(
         pointBytes.append(point.direction)
         pointBytes.append(point.pressure)
     }
+
     var value = FixtureWriter()
-    value.append(0x03)                                    // value type: stroke
+    value.append(0x03)  // value type: stroke
     value.appendTag(index: 1, type: 0x4)
     value.append(uint32: UInt32(PenTool.shader.rawValue))
     value.appendTag(index: 2, type: 0x4)
@@ -250,8 +279,8 @@ func shaderPieceBlock(
     value.appendTag(index: 4, type: 0x4)
     value.append(float: 0)
     value.appendBlock(index: 5, pointBytes.bytes)
-    value.appendID(index: 6, (author: 0, counter: 0))     // timestamp
-    value.appendID(index: 7, (author: 0, counter: 0))     // move
+    value.appendID(index: 6, (author: 0, counter: 0))  // timestamp
+    value.appendID(index: 7, (author: 0, counter: 0))  // move
     value.appendTag(index: 8, type: 0x4)
     value.append(uint32: argb)
     value.appendID(index: 9, (author: 2, counter: source))
@@ -259,16 +288,16 @@ func shaderPieceBlock(
     payload.appendID(index: 1, (author: 0, counter: 11))  // parent: the root layer
     payload.appendID(index: 2, (author: 2, counter: item))
     payload.appendID(index: 3, (author: left == 0 ? 0 : 2, counter: left))
-    payload.appendID(index: 4, (author: 0, counter: 0))   // right
+    payload.appendID(index: 4, (author: 0, counter: 0))  // right
     payload.appendTag(index: 5, type: 0x4)
-    payload.append(uint32: 0)                             // deleted length
+    payload.append(uint32: 0)  // deleted length
     payload.appendBlock(index: 6, value.bytes)
     var block = FixtureWriter()
     block.append(uint32: UInt32(payload.bytes.count))
-    block.append(0)                                       // reserved zero
-    block.append(2)                                       // min_version
-    block.append(2)                                       // current_version
-    block.append(0x05)                                    // SceneLineItem
+    block.append(0)  // reserved zero
+    block.append(2)  // min_version
+    block.append(2)  // current_version
+    block.append(0x05)  // SceneLineItem
     block.append(contentsOf: payload.bytes)
     return block.bytes
 }
@@ -280,7 +309,9 @@ func shaderPieceBlock(
 /// samples. Speed, direction and pressure travel with every one of them, and
 /// the two point formats spell them differently — see `makePage`.
 struct StrokeSample {
+    /// The horizontal position.
     var x: Float
+    /// The vertical position.
     var y: Float
     /// The raw width, the number `StrokePoint.width` hands back untouched.
     /// Kept a multiple of four so that version one, which stores a quarter of
@@ -324,7 +355,7 @@ func makePage(
     valueLength: UInt32? = nil
 ) -> Data {
     var value = FixtureWriter()
-    value.append(0x03)                                    // value type: stroke
+    value.append(0x03)  // value type: stroke
     value.appendTag(index: 1, type: 0x4)
     value.append(uint32: tool)
     value.appendTag(index: 2, type: 0x4)
@@ -335,9 +366,11 @@ func makePage(
     value.append(float: 0)
 
     var pointBytes = FixtureWriter()
+
     for point in points {
         pointBytes.append(float: point.x)
         pointBytes.append(float: point.y)
+
         if pointVersion == 1 {
             pointBytes.append(float: Float(point.speed))
             pointBytes.append(float: Float(point.direction))
@@ -352,6 +385,7 @@ func makePage(
             pointBytes.append(point.pressure)
         }
     }
+
     value.appendTag(index: 5, type: 0xC)
     value.append(uint32: pointsLength ?? UInt32(pointBytes.bytes.count))
     value.append(contentsOf: pointBytes.bytes)
@@ -367,9 +401,10 @@ func makePage(
     payload.appendID(index: 1, parent)
     payload.appendID(index: 2, item)
     payload.appendID(index: 3, left)
-    payload.appendID(index: 4, (author: 0, counter: 0))   // right
+    payload.appendID(index: 4, (author: 0, counter: 0))  // right
     payload.appendTag(index: 5, type: 0x4)
-    payload.append(uint32: erased ? 1 : 0)                // deleted length
+    payload.append(uint32: erased ? 1 : 0)  // deleted length
+
     if !erased {
         payload.appendTag(index: 6, type: 0xC)
         payload.append(uint32: valueLength ?? UInt32(value.bytes.count))
@@ -378,11 +413,13 @@ func makePage(
 
     var file = FixtureWriter()
     file.append(contentsOf: Array(RMParser.header.utf8))
+
     if service { file.append(contentsOf: serviceBlocks()) }
+
     file.append(uint32: UInt32(payload.bytes.count))
-    file.append(0)                                        // unknown field
-    file.append(min(pointVersion, 2))                     // readable envelope, including the unknown-layout test
-    file.append(pointVersion)                             // current_version
+    file.append(0)  // unknown field
+    file.append(min(pointVersion, 2))  // readable envelope, including the unknown-layout test
+    file.append(pointVersion)  // current_version
     file.append(blockType)
     file.append(contentsOf: payload.bytes)
 
@@ -394,22 +431,22 @@ func makePage(
 /// `makePage` builds names this very node as its parent.
 func layerNode(visible: Bool) -> [UInt8] {
     var flag = FixtureWriter()
-    flag.appendID(index: 1)                               // the last write
+    flag.appendID(index: 1)  // the last write
     flag.appendTag(index: 2, type: 0x1)
     flag.append(visible ? 1 : 0)
 
     var payload = FixtureWriter()
-    payload.appendID(index: 1)                            // the node itself
+    payload.appendID(index: 1)  // the node itself
     payload.appendTag(index: 3, type: 0xC)
     payload.append(uint32: UInt32(flag.bytes.count))
     payload.append(contentsOf: flag.bytes)
 
     var block = FixtureWriter()
     block.append(uint32: UInt32(payload.bytes.count))
-    block.append(0)                                       // unknown field
-    block.append(2)                                       // min_version
-    block.append(2)                                       // current_version
-    block.append(0x02)                                    // a scene tree node
+    block.append(0)  // unknown field
+    block.append(2)  // min_version
+    block.append(2)  // current_version
+    block.append(0x02)  // a scene tree node
     block.append(contentsOf: payload.bytes)
     return block.bytes
 }
@@ -427,8 +464,11 @@ func makePage(layerVisible: Bool) -> Data {
 /// face on or off. `left` is what puts it in its place — the order of the text
 /// is the chain of these links, not the order the records lie in.
 struct TextRecord {
+    /// The record's own identifier.
     var id: (author: UInt8, counter: UInt64)
+    /// The identifier of the record it follows.
     var left: (author: UInt8, counter: UInt64)
+    /// The characters the record adds.
     var text: String = ""
     /// 1 bold on, 2 bold off, 3 italic on, 4 italic off.
     var faceMark: UInt32?
@@ -443,7 +483,9 @@ struct TextRecord {
 /// One record of the paragraph style list. The key is the character that ends
 /// the paragraph *before* this one — a newline — or (0, 0) for the first.
 struct StyleRecord {
+    /// The identifier of the newline that ends the previous paragraph.
     var key: (author: UInt8, counter: UInt64)
+    /// The paragraph style code.
     var style: UInt8
     /// The fields past the first. Present or absent is the whole difference
     /// between an emphasised paragraph and a subheading.
@@ -457,12 +499,14 @@ struct StyleRecord {
 }
 
 extension FixtureWriter {
+    /// Appends a tagged identifier: `value`'s author byte, then its counter.
     mutating func appendID(index: Int, _ value: (author: UInt8, counter: UInt64)) {
         appendTag(index: index, type: 0xF)
         append(value.author)
         append(varuint: value.counter)
     }
 
+    /// Appends an identifier without a tag.
     mutating func appendBareID(_ value: (author: UInt8, counter: UInt64)) {
         append(value.author)
         append(varuint: value.counter)
@@ -487,6 +531,7 @@ func makeTextPage(
 ) -> Data {
     var items = FixtureWriter()
     items.append(varuint: UInt64(records.count))
+
     for record in records {
         var body = FixtureWriter()
         body.appendID(index: 2, record.id)
@@ -499,16 +544,19 @@ func makeTextPage(
         // UTF-8 bytes, not graphemes: the parser reads the field as a byte
         // length, and on ASCII the difference is invisible.
         value.append(varuint: UInt64(record.text.utf8.count))
-        value.append(1)                                        // encoding marker
+        value.append(1)  // encoding marker
         value.append(contentsOf: Array(record.text.utf8))
+
         if let mark = record.faceMark {
             value.appendTag(index: 2, type: 0x4)
             value.append(uint32: mark)
         }
+
         body.appendBlock(index: 6, value.bytes)
 
         items.appendBlock(index: 0, body.bytes)
     }
+
     var itemList = FixtureWriter()
     itemList.appendBlock(index: 1, items.bytes)
     var itemContainer = FixtureWriter()
@@ -516,22 +564,27 @@ func makeTextPage(
 
     var styleRows = FixtureWriter()
     styleRows.append(varuint: UInt64(styles.count))
+
     for style in styles {
         styleRows.appendBareID(style.key)
-        styleRows.appendID(index: 1, (author: 0, counter: 0))   // the last write
+        styleRows.appendID(index: 1, (author: 0, counter: 0))  // the last write
         var value = FixtureWriter()
         value.appendTag(index: 1, type: 0x1)
         value.append(style.style)
+
         if let second = style.second ?? (style.furtherFields ? 2 : nil) {
             value.appendTag(index: 2, type: 0x1)
             value.append(second)
         }
+
         if let third = style.third ?? (style.furtherFields ? 3 : nil) {
             value.appendTag(index: 3, type: 0x4)
             value.append(uint32: third)
         }
+
         styleRows.appendBlock(index: 2, value.bytes)
     }
+
     var styleList = FixtureWriter()
     styleList.appendBlock(index: 1, styleRows.bytes)
 
@@ -547,6 +600,7 @@ func makeTextPage(
     payload.appendID(index: 1, (author: 1, counter: 1))
     payload.appendBlock(index: 2, both.bytes)
     payload.appendBlock(index: 3, position.bytes)
+
     if let columnWidth {
         payload.appendTag(index: 4, type: 0x4)
         payload.append(float: columnWidth)
@@ -556,10 +610,10 @@ func makeTextPage(
     file.append(contentsOf: Array(RMParser.header.utf8))
     file.append(contentsOf: serviceBlocks())
     file.append(uint32: UInt32(payload.bytes.count))
-    file.append(0)                                             // unknown field
-    file.append(2)                                             // min_version
-    file.append(2)                                             // current_version
-    file.append(0x07)                                          // RootText
+    file.append(0)  // unknown field
+    file.append(2)  // min_version
+    file.append(2)  // current_version
+    file.append(0x07)  // RootText
     file.append(contentsOf: payload.bytes)
     return Data(file.bytes)
 }
@@ -574,12 +628,13 @@ func anchorNode(
     node: (author: UInt8, counter: UInt64) = (1, 1)
 ) -> [UInt8] {
     var anchor = FixtureWriter()
-    anchor.appendID(index: 1, (author: 0, counter: 0))    // the node's own id
-    anchor.appendID(index: 2, character)                  // the character
+    anchor.appendID(index: 1, (author: 0, counter: 0))  // the node's own id
+    anchor.appendID(index: 2, character)  // the character
 
     var payload = FixtureWriter()
-    payload.appendID(index: 1, node)                      // the node itself
+    payload.appendID(index: 1, node)  // the node itself
     payload.appendBlock(index: 7, anchor.bytes)
+
     if let originX {
         if wrapped {
             // The last-write-wins spelling `rmscene` reads: a timestamp,
@@ -597,10 +652,10 @@ func anchorNode(
 
     var block = FixtureWriter()
     block.append(uint32: UInt32(payload.bytes.count))
-    block.append(0)                                       // unknown field
-    block.append(2)                                       // min_version
-    block.append(2)                                       // current_version
-    block.append(0x02)                                    // a scene tree node
+    block.append(0)  // unknown field
+    block.append(2)  // min_version
+    block.append(2)  // current_version
+    block.append(0x02)  // a scene tree node
     block.append(contentsOf: payload.bytes)
     return block.bytes
 }
@@ -635,19 +690,23 @@ func sceneInfoBlock(
     var payload = FixtureWriter()
     func lww(index: Int, flag: Bool) {
         var record = FixtureWriter()
-        record.appendID(index: 1, (author: 0, counter: 0))    // the last write
+        record.appendID(index: 1, (author: 0, counter: 0))  // the last write
         record.appendTag(index: 2, type: 0x1)
         record.append(flag ? 1 : 0)
         payload.appendBlock(index: index, record.bytes)
     }
+
     if let backgroundVisible { lww(index: 2, flag: backgroundVisible) }
+
     if let rootDocumentVisible { lww(index: 3, flag: rootDocumentVisible) }
+
     if let size {
         var value = FixtureWriter()
         value.append(uint32: size.width)
         value.append(uint32: size.height)
         payload.appendBlock(index: 5, value.bytes)
     }
+
     if let canvas {
         var value = FixtureWriter()
         value.append(double: canvas.width)
@@ -657,10 +716,10 @@ func sceneInfoBlock(
 
     var block = FixtureWriter()
     block.append(uint32: UInt32(payload.bytes.count))
-    block.append(0)                                       // unknown field
-    block.append(0)                                       // min_version
-    block.append(1)                                       // current_version
-    block.append(0x0D)                                    // scene info
+    block.append(0)  // unknown field
+    block.append(0)  // min_version
+    block.append(1)  // current_version
+    block.append(0x0D)  // scene info
     block.append(contentsOf: payload.bytes)
     return block.bytes
 }
@@ -686,6 +745,7 @@ func anchoredStroke(to paragraph: Int, offset: Int = 0, originX: Double? = nil) 
     )
 }
 
+/// The first point of `stroke` after it has been moved to the anchor it names in `text`.
 func placedPoint(_ stroke: Stroke, on text: TextBlock) throws -> StrokePoint {
     let geometry = TextGeometry(text, pageSize: PageRenderer.defaultPageSize)
     return try #require(geometry.placing([stroke]).first?.points.first)
@@ -726,7 +786,8 @@ func raster(_ pdf: Data) throws -> (width: Int, height: Int, dark: [Bool]) {
     let document = try #require(CGPDFDocument(provider))
     let page = try #require(document.page(at: 1))
     let box = page.getBoxRect(.mediaBox)
-    let width = Int(box.width), height = Int(box.height)
+    let width = Int(box.width)
+    let height = Int(box.height)
     let context = try #require(
         CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8,
@@ -744,9 +805,11 @@ func raster(_ pdf: Data) throws -> (width: Int, height: Int, dark: [Bool]) {
     // flipping it here is what made a row number mean the opposite of what it
     // said.
     var dark = [Bool](repeating: false, count: width * height)
+
     for index in 0..<(width * height) {
         dark[index] = Int(buffer[index * 4]) < 128
     }
+
     return (width, height, dark)
 }
 
@@ -755,13 +818,16 @@ func inkHeight(in pdf: Data) throws -> Int {
     let image = try raster(pdf)
     var first: Int?
     var last = 0
+
     for y in 0..<image.height {
         for x in 0..<image.width where image.dark[y * image.width + x] {
             if first == nil { first = y }
+
             last = y
             break
         }
     }
+
     return last - (first ?? 0)
 }
 
@@ -769,9 +835,11 @@ func inkHeight(in pdf: Data) throws -> Int {
 func lowestInk(in pdf: Data) throws -> Int {
     let image = try raster(pdf)
     let rows = (0..<image.height).reversed()
+
     for row in rows where (0..<image.width).contains(where: { image.dark[row * image.width + $0] }) {
         return row
     }
+
     return 0
 }
 
@@ -795,12 +863,13 @@ func stroke(points: [(Float, Float)], tool: PenTool = .fineliner1) -> Stroke {
 /// pixel: the template ink is grey (`Calibration.templateStroke`), so any
 /// value short of white is a line.
 func probeCanvas(width: Int, height: Int) throws -> (CGContext, UnsafeMutablePointer<UInt8>) {
-    let context = try #require(CGContext(
-        data: nil, width: width, height: height,
-        bitsPerComponent: 8, bytesPerRow: width,
-        space: CGColorSpaceCreateDeviceGray(),
-        bitmapInfo: CGImageAlphaInfo.none.rawValue
-    ))
+    let context = try #require(
+        CGContext(
+            data: nil, width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: width,
+            space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ))
     context.setFillColor(CGColor(gray: 1, alpha: 1))
     context.fill(CGRect(x: 0, y: 0, width: width, height: height))
     let pixels = try #require(context.data).bindMemory(to: UInt8.self, capacity: width * height)

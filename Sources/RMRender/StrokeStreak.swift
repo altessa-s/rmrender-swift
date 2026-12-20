@@ -47,6 +47,7 @@ enum StrokeStreak {
     /// The hash salt of the hairs, and the lattice row their phases are
     /// read from — a row no `i` reaches, being far off any page.
     static let salt: UInt64 = 0x6861_6972_6C69_6E65
+    /// The lattice row the hairs' phases are read from.
     static let phaseRow: Int64 = -(1 << 40)
 
     /// The share of the noise's range that is ink: `T(p, v) = P(p) · V(v)`.
@@ -71,6 +72,7 @@ enum StrokeStreak {
     /// coordinate that is not a number answers 1, which no threshold is below.
     static func hairNoise(s: Double, t: Double) -> Double {
         guard s.isFinite, t.isFinite else { return 1 }
+
         let track = GrainHash.floor(t / hairWidth)
         let x = s / hairLength + GrainHash.unit(track, phaseRow, salt: salt)
         let i = GrainHash.floor(x)
@@ -94,42 +96,63 @@ enum StrokeStreak {
     /// passes over, not its whole length.
     static func ink(of stroke: Stroke, in box: CGRect, width: Int, height: Int) -> [Bool] {
         guard width > 0, height > 0, width <= maximumSide, height <= maximumSide,
-              width * height <= maximumUnits,
-              box.minX.isFinite, box.minY.isFinite
+            width * height <= maximumUnits,
+            box.minX.isFinite, box.minY.isFinite
         else { return [] }
+
         var ink = [Bool](repeating: false, count: width * height)
         // Points that are not numbers draw nothing; a stroke made only of
         // them is paper.
         let points = stroke.points.filter { $0.x.isFinite && $0.y.isFinite && $0.lineWidth.isFinite }
+
         guard let first = points.first else { return ink }
-        let originX = Double(box.minX), originY = Double(box.minY)
+
+        let originX = Double(box.minX)
+        let originY = Double(box.minY)
 
         // One capsule from `a` to `b`, its ink decided unit by unit.
         func lay(_ a: StrokePoint, _ b: StrokePoint, run: Double) {
-            let ax = Double(a.x), ay = Double(a.y)
-            let ex = Double(b.x) - ax, ey = Double(b.y) - ay
+            let ax = Double(a.x)
+            let ay = Double(a.y)
+            let ex = Double(b.x) - ax
+            let ey = Double(b.y) - ay
             let length = (ex * ex + ey * ey).squareRoot()
+
             guard length.isFinite else { return }
+
             let (dx, dy) = length > 0 ? (ex / length, ey / length) : (1.0, 0.0)
-            let h0 = a.lineWidth / 2, h1 = b.lineWidth / 2
+            let h0 = a.lineWidth / 2
+            let h1 = b.lineWidth / 2
             let reach = max(h0, h1)
-            guard let rows = cells(min(ay, ay + ey) - reach - originY, max(ay, ay + ey) + reach - originY, count: height),
-                  let columns = cells(min(ax, ax + ex) - reach - originX, max(ax, ax + ex) + reach - originX, count: width)
+            guard
+                let rows = cells(min(ay, ay + ey) - reach - originY, max(ay, ay + ey) + reach - originY, count: height),
+                let columns = cells(
+                    min(ax, ax + ex) - reach - originX, max(ax, ax + ex) + reach - originX, count: width)
             else { return }
-            let p0 = a.pressureShare, p1 = b.pressureShare
-            let v0 = Double(a.speed), v1 = Double(b.speed)
+            let p0 = a.pressureShare
+            let p1 = b.pressureShare
+            let v0 = Double(a.speed)
+            let v1 = Double(b.speed)
+
             for row in rows {
                 let cy = originY + Double(row) + 0.5 - ay
+
                 for column in columns {
                     let cell = row * width + column
+
                     guard !ink[cell] else { continue }
+
                     let cx = originX + Double(column) + 0.5 - ax
                     let along = cx * dx + cy * dy
                     let tau = length > 0 ? min(max(along / length, 0), 1) : 0
-                    let qx = cx - dx * tau * length, qy = cy - dy * tau * length
+                    let qx = cx - dx * tau * length
+                    let qy = cy - dy * tau * length
                     let half = h0 + (h1 - h0) * tau
+
                     guard qx * qx + qy * qy <= half * half else { continue }
+
                     let limit = threshold(pressure: p0 + (p1 - p0) * tau, speed: v0 + (v1 - v0) * tau)
+
                     if limit >= 1 || hairNoise(s: run + along, t: dx * cy - dy * cx) < limit {
                         ink[cell] = true
                     }
@@ -137,16 +160,23 @@ enum StrokeStreak {
             }
         }
 
-        var run = 0.0, moved = false
+        var run = 0.0
+        var moved = false
+
         for (a, b) in zip(points, points.dropFirst()) {
-            let dx = Double(b.x - a.x), dy = Double(b.y - a.y)
+            let dx = Double(b.x - a.x)
+            let dy = Double(b.y - a.y)
             let length = (dx * dx + dy * dy).squareRoot()
+
             guard length > 0, length.isFinite else { continue }
+
             moved = true
             lay(a, b, run: run)
             run += length
         }
+
         if !moved { lay(first, first, run: 0) }
+
         return ink
     }
 
@@ -163,9 +193,12 @@ enum StrokeStreak {
     /// clamped while still a double, before `Int(_:)`.
     private static func cells(_ low: Double, _ high: Double, count: Int) -> ClosedRange<Int>? {
         guard low.isFinite, high.isFinite, low <= high else { return nil }
+
         let first = max((low - 0.5).rounded(.up), 0)
         let last = min((high - 0.5).rounded(.down), Double(count - 1))
+
         guard first <= last else { return nil }
+
         return Int(first)...Int(last)
     }
 }

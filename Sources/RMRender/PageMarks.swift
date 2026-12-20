@@ -3,8 +3,8 @@
 // found in the LICENSE file.
 
 import CoreGraphics
-import RMMarks
 import RMLines
+import RMMarks
 
 /// Where the marker went on a page, for a caller that has to find out what
 /// is written under it.
@@ -74,12 +74,16 @@ public enum PageMarks {
         return highlights(of: page, pageSize: units, in: pdfFrame(of: page, sheet: sheet))
     }
 
+    /// The highlights of `page` over `frame`, a rectangle in the sheet's own units.
     private static func highlights(
         of page: RMPage, pageSize: CGSize, in frame: CGRect
     ) -> [MarkedHighlight] {
         guard frame.width > 0, frame.height > 0 else { return [] }
+
         return page.highlights.compactMap { highlight in
+
             guard let text = highlight.text, !text.isEmpty else { return nil }
+
             // A highlight states its rectangles in the page's own
             // coordinates, the way a stroke states its points: from the
             // middle sideways and from the top down.
@@ -94,7 +98,9 @@ public enum PageMarks {
                     x: upper.x, y: lower.y, width: lower.x - upper.x, height: upper.y - lower.y
                 )
             }
+
             guard let first = rectangles.first else { return nil }
+
             let band = rectangles.dropFirst().reduce(first) { $0.union($1) }
             let (red, green, blue) = highlight.rgb
             let color = UInt32(red * 255) << 16 | UInt32(green * 255) << 8 | UInt32(blue * 255)
@@ -152,30 +158,38 @@ public enum PageMarks {
     public static func sheet(
         of blocks: [PageBox], from page: CGImage, margin: Int = 2, rule: Int = 10
     ) -> MarkSheet? {
-        let width = Double(page.width), height = Double(page.height)
+        let width = Double(page.width)
+        let height = Double(page.height)
         var cuts: [(picture: CGImage, block: PageBox)] = []
+
         for block in blocks {
             let rect = CGRect(
                 x: block.x0 * width - Double(margin), y: block.y0 * height - Double(margin),
                 width: (block.x1 - block.x0) * width + Double(margin) * 2,
                 height: (block.y1 - block.y0) * height + Double(margin) * 2
             ).intersection(CGRect(x: 0, y: 0, width: width, height: height)).integral
+
             guard rect.width >= 2, rect.height >= 2, let cut = page.cropping(to: rect) else { continue }
+
             cuts.append((cut, block))
         }
+
         guard !cuts.isEmpty else { return nil }
 
         let sheetWidth = cuts.map(\.picture.width).max() ?? 1
         let sheetHeight = cuts.reduce(rule) { $0 + $1.picture.height + rule }
-        guard let context = CGContext(
-            data: nil, width: sheetWidth, height: sheetHeight, bitsPerComponent: 8,
-            bytesPerRow: sheetWidth * 4, space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
+        guard
+            let context = CGContext(
+                data: nil, width: sheetWidth, height: sheetHeight, bitsPerComponent: 8,
+                bytesPerRow: sheetWidth * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        else { return nil }
         context.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
         context.fill(CGRect(x: 0, y: 0, width: sheetWidth, height: sheetHeight))
         var strips: [MarkSheet.Strip] = []
         var top = rule
+
         for cut in cuts {
             // The sheet is drawn from the bottom up, as every context is;
             // the strips are counted from the top, as every box is.
@@ -203,7 +217,9 @@ public enum PageMarks {
             )
             top += rule
         }
+
         guard let picture = context.makeImage() else { return nil }
+
         return MarkSheet(picture: picture, strips: strips, pieces: cuts.map(\.picture))
     }
 
@@ -234,10 +250,13 @@ public enum PageMarks {
     /// hand back a passage the reader never marked as one.
     private static func bands(of page: RMPage, pageSize: CGSize, in frame: CGRect) -> [MarkBand] {
         guard frame.width > 0, frame.height > 0 else { return [] }
+
         return PageRenderer.placedStrokes(of: page, pageSize: pageSize).compactMap { stroke in
+
             guard stroke.tool?.isHighlighter == true,
-                  let ribbon = ribbon(of: stroke, pageSize: pageSize)
+                let ribbon = ribbon(of: stroke, pageSize: pageSize)
             else { return nil }
+
             // The colour as the tool draws it: the marker's own palette,
             // or the explicit one newer files write beside the stroke.
             let (red, green, blue) = stroke.rgb
@@ -256,16 +275,22 @@ public enum PageMarks {
         if stroke.end != .round, stroke.points.count > 1 {
             let line = CGMutablePath()
             var widest = 0.0
+
             for (index, point) in stroke.points.enumerated() {
                 let location = PageRenderer.convert(point, pageSize: pageSize)
+
                 if index == 0 { line.move(to: location) } else { line.addLine(to: location) }
+
                 widest = max(widest, PageRenderer.InkEdge.uncut.halfWidth(at: point))
             }
+
             let box = line.copy(
                 strokingWithWidth: widest * 2, lineCap: stroke.end.lineCap, lineJoin: .round, miterLimit: 10
             ).boundingBoxOfPath
+
             if !box.isNull, box.width.isFinite, box.height.isFinite { return box }
         }
+
         var band: CGRect?
         for point in stroke.points {
             let location = PageRenderer.convert(point, pageSize: pageSize)
@@ -275,6 +300,7 @@ public enum PageMarks {
             )
             band = band.map { $0.union(around) } ?? around
         }
+
         return band
     }
 
@@ -295,6 +321,7 @@ public enum PageMarks {
         )
     }
 
+    /// Clamps `fraction` to the range 0 to 1.
     private static func held(_ fraction: CGFloat) -> Double {
         Double(min(max(fraction, 0), 1))
     }

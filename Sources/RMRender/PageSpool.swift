@@ -36,7 +36,9 @@ final class PageSpool: Sendable {
     /// Where the bytes go: memory up to `memoryBudget`, then a file in
     /// `directory`.
     struct Configuration: Sendable {
+        /// The number of bytes kept in memory before pages go to the file.
         var memoryBudget: Int
+        /// The directory the file is made in.
         var directory: URL
 
         /// One megabyte in memory: a short notebook never touches the disk,
@@ -52,13 +54,19 @@ final class PageSpool: Sendable {
         }
     }
 
+    /// Where a page's bytes are kept.
     private enum Place {
+        /// In memory.
         case memory(Data)
+        /// In the file, at `offset`, `count` bytes long.
         case file(offset: Int64, count: Int)
     }
 
+    /// The spool's mutable state, behind a lock.
     private struct State {
+        /// Where each page's bytes are, by position.
         var places: [Int: Place] = [:]
+        /// The bytes held in memory.
         var memoryBytes = 0
         /// The file, once one is wanted; `nil` until then.
         var descriptor: Int32?
@@ -70,22 +78,30 @@ final class PageSpool: Sendable {
         var fileLength: Int64 = 0
     }
 
+    /// The budget and the directory.
     private let configuration: Configuration
+    /// The state, behind a lock.
     private let state = Mutex(State())
 
+    /// Creates a spool with `configuration`.
     init(_ configuration: Configuration = .standard) {
         self.configuration = configuration
     }
 
     deinit {
         let (descriptor, emptyFile) = state.withLock { ($0.descriptor, $0.emptyFile) }
+
         if let descriptor { close(descriptor) }
+
         if let emptyFile { Self.removeEmptyFile(at: emptyFile) }
     }
 
+    /// Unlinks the file at `path`, logging a failure other than its being gone already.
     static func removeEmptyFile(at path: String, log: (@autoclosure () -> String) -> Void = RMRenderLog.pageError) {
         guard unlink(path) != 0 else { return }
+
         let failure = errno
+
         if failure != ENOENT {
             log("render: could not remove the empty page spool (errno \(failure))")
         }
@@ -95,29 +111,38 @@ final class PageSpool: Sendable {
     /// keeps the bytes it was put with last.
     func put(_ data: Data, at position: Int) {
         enum Decision {
+            /// The bytes stay in memory.
             case kept
+            /// The bytes are to be written to the file at `offset`.
             case write(descriptor: Int32, offset: Int64)
+            /// The bytes are not kept.
             case dropped
         }
         let decision = state.withLock { state -> Decision in
+
             if case .memory(let old)? = state.places.removeValue(forKey: position) {
                 state.memoryBytes -= old.count
             }
+
             if state.memoryBytes + data.count <= configuration.memoryBudget {
                 state.places[position] = .memory(data)
                 state.memoryBytes += data.count
                 return .kept
             }
+
             guard let descriptor = Self.file(&state, in: configuration.directory) else { return .dropped }
+
             let offset = state.fileLength
             state.fileLength += Int64(data.count)
             return .write(descriptor: descriptor, offset: offset)
         }
+
         // Written outside the lock: each page writes a range of its own, and
         // a page of the measuring does not wait for another's write.
         guard case .write(let descriptor, let offset) = decision, Self.write(data, to: descriptor, at: offset) else {
             return
         }
+
         state.withLock { $0.places[position] = .file(offset: offset, count: data.count) }
     }
 
@@ -127,6 +152,7 @@ final class PageSpool: Sendable {
         let found = state.withLock { state -> (place: Place, descriptor: Int32?)? in
             state.places[position].map { ($0, state.descriptor) }
         }
+
         switch found {
         case nil:
             return nil
@@ -148,52 +174,75 @@ final class PageSpool: Sendable {
     /// at once, so that it lives exactly as long as the descriptor does.
     private static func file(_ state: inout State, in directory: URL) -> Int32? {
         if let descriptor = state.descriptor { return descriptor }
+
         guard !state.fileRefused else { return nil }
+
         let path = directory.appendingPathComponent(".rmrender-spool-\(UUID().uuidString)").path
         let descriptor = open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+
         guard descriptor >= 0 else {
             state.fileRefused = true
-            RMRenderLog.pageError("render: the page spool did not open (errno \(errno)) — pages are fetched again to be drawn")
+            RMRenderLog.pageError(
+                "render: the page spool did not open (errno \(errno)) — pages are fetched again to be drawn")
             return nil
         }
+
         // A directory can allow creation while refusing deletion. Keep page bytes out of any named file.
         guard unlink(path) == 0 else {
             let failure = errno
             close(descriptor)
             state.emptyFile = path
             state.fileRefused = true
-            RMRenderLog.pageError("render: the page spool could not be unlinked (errno \(failure)) — pages are fetched again")
+            RMRenderLog.pageError(
+                "render: the page spool could not be unlinked (errno \(failure)) — pages are fetched again")
             return nil
         }
+
         state.descriptor = descriptor
         return descriptor
     }
 
+    /// Writes all of `data` to `descriptor` at `offset`, and tells whether it all went.
     private static func write(_ data: Data, to descriptor: Int32, at offset: Int64) -> Bool {
         data.withUnsafeBytes { buffer in
+
             guard let base = buffer.baseAddress else { return buffer.isEmpty }
+
             var done = 0
+
             while done < buffer.count {
                 let written = pwrite(descriptor, base + done, buffer.count - done, off_t(offset) + off_t(done))
+
                 if written < 0, errno == EINTR { continue }
+
                 guard written > 0 else { return false }
+
                 done += written
             }
+
             return true
         }
     }
 
+    /// Reads `count` bytes from `descriptor` at `offset`, or `nil` where fewer are there.
     private static func read(_ count: Int, from descriptor: Int32, at offset: Int64) -> Data? {
         var data = Data(count: count)
         let complete = data.withUnsafeMutableBytes { buffer -> Bool in
+
             guard let base = buffer.baseAddress else { return count == 0 }
+
             var done = 0
+
             while done < count {
                 let got = pread(descriptor, base + done, count - done, off_t(offset) + off_t(done))
+
                 if got < 0, errno == EINTR { continue }
+
                 guard got > 0 else { return false }
+
                 done += got
             }
+
             return true
         }
         return complete ? data : nil

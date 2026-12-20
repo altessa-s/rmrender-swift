@@ -79,6 +79,10 @@ jobs:
       # tolerate: every rule that fires on deliberate work is switched off by
       # name, with the measurement that justified it. A warning here is new.
       - run: swiftlint-bin/swiftlint lint --strict
+      # The formatter ships with the Swift toolchain on the runner, and its
+      # settings live in `.swift-format` at the root.
+      - name: Check formatting
+        run: swift format lint --strict -r --configuration .swift-format Sources Tests Package.swift
 
   framework:
     name: Build the xcframework

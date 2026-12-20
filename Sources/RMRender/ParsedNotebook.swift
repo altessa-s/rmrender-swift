@@ -13,8 +13,11 @@ import RMLines
 /// the highlights, the PDF — rather than each fetching and parsing the same
 /// pages again.
 public struct ParsedNotebook: Sendable {
+    /// The pages, in the order the user sees them.
     public let pages: [RMPage]
+    /// The sheet the pages were written on.
     public let pageSize: CGSize
+    /// The attachments, by file name.
     public let assets: [String: Data]
     /// The positions of pages that did not parse, or are of an older
     /// generation: they stand in `pages` as blank sheets so the numbering

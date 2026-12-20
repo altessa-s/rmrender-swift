@@ -15,7 +15,9 @@ import RMLines
 /// rectangle multiplied over the page — so a change to how marks look has to
 /// be made in both places.
 enum MarkContentStream {
+    /// What a page's marks come to as operators and the resources they name.
     struct Result: Sendable {
+        /// The content stream operators.
         let content: Data
         /// The graphics states the content refers to by name. Built as they are
         /// needed rather than chosen from a fixed few: a stroke's opacity comes
@@ -31,6 +33,7 @@ enum MarkContentStream {
     /// deal more than a path.
     static func build(_ page: RMPage, mediaBox: CGRect) -> Result? {
         guard page.text == nil else { return nil }
+
         // Path erasers are operations on earlier ink. `PageRenderer.draw` subtracts its
         // band from every stroke laid down before it, and operators appended to
         // a page cannot cut what the page already carries. Drawn without that
@@ -41,6 +44,7 @@ enum MarkContentStream {
         // and both paths merely skip it, so refusing would cost the document
         // its links to save nothing.
         guard !page.strokes.contains(where: { $0.tool?.cutsEarlierInk == true }) else { return nil }
+
         let scale = Calibration.pointsPerUnit
 
         func x(_ value: Double) -> String {
@@ -61,9 +65,11 @@ enum MarkContentStream {
         /// then shared. `nil` means the page's own state will do.
         func state(blendMode: String?, alpha: Double) -> String? {
             guard blendMode != nil || alpha < 1 else { return nil }
+
             if let found = states.first(where: { $0.blendMode == blendMode && $0.alpha == alpha }) {
                 return found.name
             }
+
             let made = PDFOverlayWriter.GraphicsState(
                 name: "RMGs\(states.count)",
                 blendMode: blendMode,
@@ -108,6 +114,7 @@ enum MarkContentStream {
         // exactly where the user was rubbing them out.
         let drawn = page.strokes.map(\.drawn).filter { $0.tool?.isEraser != true && $0.points.count > 1 }
         var index = 0
+
         while index < drawn.count {
             let stroke = drawn[index]
             index += 1
@@ -120,15 +127,21 @@ enum MarkContentStream {
             // `f`.
             if let source = PageRenderer.sharedLayerKey(of: stroke) {
                 var pieces = [stroke]
+
                 while index < drawn.count, PageRenderer.sharedLayerKey(of: drawn[index]) == source {
                     pieces.append(drawn[index])
                     index += 1
                 }
+
                 let name = state(blendMode: stroke.blend.darkens ? "Darken" : nil, alpha: stroke.alpha)
                 out += "q "
+
                 if let name { out += "/\(name) gs " }
+
                 out += "\(colour(stroke.rgb)) rg\n"
+
                 for piece in pieces { contour(of: piece) }
+
                 out += "f Q\n"
                 continue
             }
@@ -138,6 +151,7 @@ enum MarkContentStream {
                 alpha: stroke.alpha
             )
             out += "q "
+
             if let name { out += "/\(name) gs " }
 
             if !stroke.isStroked {
@@ -148,9 +162,11 @@ enum MarkContentStream {
                 out += "\(colour(stroke.rgb)) rg\n"
                 contour(of: stroke)
                 let grain = stroke.grain
+
                 if grain != .solid,
-                   let box = StrokeGrainMask.box(of: stroke),
-                   let bits = StrokeGrainMask.bits(for: stroke, grain: grain, in: box) {
+                    let box = StrokeGrainMask.box(of: stroke),
+                    let bits = StrokeGrainMask.bits(for: stroke, grain: grain, in: box)
+                {
                     // The pencils, the same way the renderer draws them: the
                     // contour is the clip, and the grain is a stencil painted
                     // through it in the stroke's colour. `cm` maps the unit
@@ -173,12 +189,16 @@ enum MarkContentStream {
             } else {
                 // The join as a PDF's `j`: 0 a mitre, cut back to a bevel
                 // past the limit `M` sets, 1 round.
-                let join = stroke.tool?.lineJoin == .miter
+                let join =
+                    stroke.tool?.lineJoin == .miter
                     ? "0 j \(PDFWriter.number(PenTool.lineMiterLimit)) M" : "1 j"
-                out += "\(stroke.end.pdfLineCap) J \(join) \(colour(stroke.rgb)) RG \(PDFWriter.number(stroke.lineWidth * scale)) w\n"
+                out +=
+                    "\(stroke.end.pdfLineCap) J \(join) \(colour(stroke.rgb)) RG \(PDFWriter.number(stroke.lineWidth * scale)) w\n"
+
                 for (position, point) in stroke.points.enumerated() {
                     out += "\(x(Double(point.x))) \(y(Double(point.y))) \(position == 0 ? "m" : "l")\n"
                 }
+
                 out += "S Q\n"
             }
         }

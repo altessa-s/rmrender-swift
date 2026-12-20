@@ -46,24 +46,33 @@ enum QuartzNumber {
     /// own dictionaries in the tests.
     static func alphaText(_ value: Double) -> String {
         guard value.isFinite else { return "0" }
+
         let magnitude = abs(value)
+
         guard magnitude < 1e9 else { return String(format: "%.4f", value) }
+
         // The product rounded, halves away from nought — not the exact
         // value: 0.01995 is a hair below the half in binary, and prints 0.02.
         var rounded = UInt64((magnitude * 1e4).rounded())
         var out: [UInt8] = []
+
         if value < 0, rounded != 0 { out.append(UInt8(ascii: "-")) }
+
         digits(rounded / 10_000, to: &out)
         rounded %= 10_000
+
         if rounded != 0 {
             var places = 4
+
             while rounded.isMultiple(of: 10) {
                 rounded /= 10
                 places -= 1
             }
+
             out.append(UInt8(ascii: "."))
             digits(rounded, width: places, to: &out)
         }
+
         return String(decoding: out, as: UTF8.self)
     }
 
@@ -73,27 +82,36 @@ enum QuartzNumber {
             out.append(UInt8(ascii: "0"))
             return
         }
+
         if value.isInfinite {
             out.append(contentsOf: value > 0 ? Array("2147483647".utf8) : Array("-2147483648".utf8))
             return
         }
+
         if value >= -2_147_483_648.0, value <= 2_147_483_647.0 {
             let nearest = value < 0 ? (value - 0.5).rounded(.up) : (value + 0.5).rounded(.down)
+
             if abs(value - nearest) < 1e-6 {
                 let whole = Int64(nearest)
+
                 if whole < 0 { out.append(UInt8(ascii: "-")) }
+
                 digits(whole.magnitude, to: &out)
                 return
             }
         }
+
         let magnitude = abs(value)
+
         if magnitude >= 1 {
             if magnitude <= 1e7 {
                 significant(value, magnitude: magnitude, to: &out)
                 return
             }
+
             // `%0.0f`: the integer nearest, ties to even.
             if value < 0 { out.append(UInt8(ascii: "-")) }
+
             if magnitude < 4_503_599_627_370_496.0 {
                 digits(scaled(magnitude, by: 1), to: &out)
             } else if magnitude < 18_446_744_073_709_551_616.0 {
@@ -103,26 +121,37 @@ enum QuartzNumber {
                 // Past 2^64: digits only, so no locale radix can appear.
                 out.append(contentsOf: Array(String(format: "%.0f", magnitude).utf8))
             }
+
             return
         }
+
         if magnitude < 1e-6 {
             out.append(UInt8(ascii: "0"))
             return
         }
+
         var multiplier: UInt32 = 1
-        var leading = 0, extra = 0
+        var leading = 0
+        var extra = 0
+
         while !(magnitude * Double(multiplier) >= 1) {
             multiplier &*= 10
             leading += 1
+
             if leading == 6 { break }
         }
+
         while true {
             let lifted = magnitude * Double(multiplier)
+
             if abs(lifted - lifted.rounded()) < 1e-5 { break }
+
             multiplier &*= 10
             extra += 1
+
             if extra == 6 { break }
         }
+
         fixed(value, magnitude: magnitude, places: leading + extra, to: &out)
     }
 
@@ -134,7 +163,9 @@ enum QuartzNumber {
     /// The decimal digits of `value`, none wasted.
     private static func digits(_ value: UInt64, to out: inout [UInt8]) {
         var width = 1
+
         while width < 20, value >= integerPowers[width] { width += 1 }
+
         digits(value, width: width, to: &out)
     }
 
@@ -144,6 +175,7 @@ enum QuartzNumber {
     /// thousands of them.
     private static func digits(_ value: UInt64, width: Int, to out: inout [UInt8]) {
         var rest = value
+
         for place in stride(from: width - 1, through: 0, by: -1) {
             let power = integerPowers[place]
             let digit = rest / power
@@ -163,45 +195,61 @@ enum QuartzNumber {
         // `difference` unless `difference` is nought.
         let difference = (high - whole) - 0.5
         var result = UInt64(whole)
+
         if difference > 0 || (difference == 0 && (low > 0 || (low == 0 && result & 1 == 1))) {
             result += 1
         }
+
         return result
     }
 
     /// `%0.7g` of `value`, whose magnitude lies in [1, 1e7]: seven
     /// significant digits, trailing zeros of the fraction dropped.
     private static func significant(_ value: Double, magnitude: Double, to out: inout [UInt8]) {
-        let exponent = magnitude < 1e1 ? 0
-            : magnitude < 1e2 ? 1
-            : magnitude < 1e3 ? 2
-            : magnitude < 1e4 ? 3
-            : magnitude < 1e5 ? 4
-            : magnitude < 1e6 ? 5 : 6
+        let exponent =
+            magnitude < 1e1
+            ? 0
+            : magnitude < 1e2
+                ? 1
+                : magnitude < 1e3
+                    ? 2
+                    : magnitude < 1e4
+                        ? 3
+                        : magnitude < 1e5
+                            ? 4
+                            : magnitude < 1e6 ? 5 : 6
         let rounded = scaled(magnitude, by: powers[6 - exponent])
+
         if value < 0 { out.append(UInt8(ascii: "-")) }
+
         if rounded >= 10_000_000 {
             // Rounded up to the next power of ten.
             if exponent == 6 {
                 out.append(contentsOf: Array("1e+07".utf8))
                 return
             }
+
             out.append(UInt8(ascii: "1"))
             out.append(contentsOf: repeatElement(UInt8(ascii: "0"), count: exponent + 1))
             return
         }
+
         // Seven digits: `exponent + 1` before the point, the rest after
         // it with their trailing zeros dropped.
         let fractionPlaces = 6 - exponent
         let unit = integerPowers[fractionPlaces]
         digits(rounded / unit, to: &out)
         var fraction = rounded % unit
+
         guard fraction != 0 else { return }
+
         var places = fractionPlaces
+
         while fraction.isMultiple(of: 10) {
             fraction /= 10
             places -= 1
         }
+
         out.append(UInt8(ascii: "."))
         digits(fraction, width: places, to: &out)
     }
@@ -210,13 +258,16 @@ enum QuartzNumber {
     private static func fixed(_ value: Double, magnitude: Double, places: Int, to out: inout [UInt8]) {
         var rounded = scaled(magnitude, by: powers[places])
         let unit = UInt64(powers[places])
+
         if value < 0 { out.append(UInt8(ascii: "-")) }
+
         if rounded >= unit {
             out.append(UInt8(ascii: "1"))
             rounded -= unit
         } else {
             out.append(UInt8(ascii: "0"))
         }
+
         out.append(UInt8(ascii: "."))
         digits(rounded, width: places, to: &out)
     }
