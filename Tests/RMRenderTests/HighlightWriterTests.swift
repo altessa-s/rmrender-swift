@@ -189,7 +189,7 @@ func writtenHighlightsPaintWhatCoreGraphicsPaints(template: String?) throws {
 /// over four templates and expects the highlights to be written with the ink on those where nothing
 /// is drawn after them, with the same pixels.
 @Test(
-    "A notebook page's highlights are written with its ink where nothing CoreGraphics draws comes after them, and paint the same"
+    "A notebook page's highlights go out with its ink where nothing CoreGraphics draws follows, and paint the same"
 )
 func notebookHighlightsAreWrittenWherePossible() throws {
     _ = FixtureTemplates.installed

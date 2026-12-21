@@ -486,24 +486,55 @@ func invalidStreamParameters() throws {
     }
 }
 
-/// Reads one object stream from eight concurrent iterations against a budget of 1 and expects each
+/// Reads one object stream from eight concurrent threads against a budget of 1 and expects each
 /// to get the same data and the state to count one decode.
 @Test("Concurrent readers share one decode and its budget charge")
 func concurrentObjectStreamUsesOneDecode() {
     let state = PDFDecodeState(budget: 1)
-    DispatchQueue.concurrentPerform(iterations: 8) { _ in
+    let readers = 8
+    // Every reader signals before it asks for the stream, and the one that
+    // loads it waits for all of them: every reader has started before the
+    // load completes. Threads of their own rather than `concurrentPerform`,
+    // whose pool may run fewer than eight at once and would leave the loader
+    // waiting for a reader that never starts.
+    let arrived = DispatchSemaphore(value: 0)
+    let done = DispatchGroup()
 
-        do {
-            let stream = try state.objectStream(1) {
-                // Keep the first read in flight while the other readers request the same stream.
-                Thread.sleep(forTimeInterval: 0.05)
-                let data = try state.decode([:], Data([42]))
-                return PDFObjectStream(data: data, first: 0, entries: [])
-            }
-            #expect(stream.data == Data([42]))
-        } catch {
-            Issue.record("A shared read failed: \(error)")
+    for _ in 0..<readers {
+        done.enter()
+        Thread {
+            defer { done.leave() }
+
+            readSharedStream(state, arrived: arrived, readers: readers)
         }
+        .start()
     }
+
+    done.wait()
     #expect(state.decodes == 1)
+}
+
+/// One reader of `concurrentObjectStreamUsesOneDecode`: signals `arrived`,
+/// then asks `state` for stream 1, and if it is the one to load it, holds the
+/// load until all `readers` have signalled — or for ten seconds at most, after
+/// which the missing readers are recorded as an issue and the load goes on.
+private func readSharedStream(_ state: PDFDecodeState, arrived: DispatchSemaphore, readers: Int) {
+    arrived.signal()
+
+    do {
+        let stream = try state.objectStream(1) {
+            for _ in 0..<readers {
+                guard arrived.wait(timeout: .now() + 10) == .success else {
+                    Issue.record("not every reader started before the load")
+                    break
+                }
+            }
+
+            let data = try state.decode([:], Data([42]))
+            return PDFObjectStream(data: data, first: 0, entries: [])
+        }
+        #expect(stream.data == Data([42]))
+    } catch {
+        Issue.record("A shared read failed: \(error)")
+    }
 }

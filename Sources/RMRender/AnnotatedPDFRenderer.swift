@@ -100,6 +100,11 @@ public struct AnnotatedPDFRenderer: Sendable {
         self.spooling = spooling
     }
 
+    // The render's steps in their order — the download, the page checks, the
+    // walk, the assets, the staged output — each handing the next what it
+    // needs; cut apart, every helper would take most of the fifteen
+    // parameters it takes.
+    // swiftlint:disable function_body_length
     /// The document's pages, each the original page with its marks over it,
     /// written into `output`.
     ///
@@ -373,6 +378,7 @@ public struct AnnotatedPDFRenderer: Sendable {
             onUnfetched(lost.count)
         }
     }
+    // swiftlint:enable function_body_length
 
     /// Positions of pages, gathered from the tasks a drawing runs in.
     private final class PageLedger: Sendable {
@@ -1291,6 +1297,10 @@ public struct AnnotatedPDFRenderer: Sendable {
         }
     }
 
+    // The jobs, the one bounded map that fetches and parses them, and the
+    // pass that puts the results back in page order share the job list and
+    // its ledgers; cut apart, each step would take all of them.
+    // swiftlint:disable function_body_length
     /// The pages in order, each with its sheet and what `keep` keeps of its
     /// marks. `keep` runs where the marks are parsed, beside the fetch, so
     /// that what it does not keep is let go there rather than held until
@@ -1474,6 +1484,7 @@ public struct AnnotatedPDFRenderer: Sendable {
 
         return (sheets, unfetched)
     }
+    // swiftlint:enable function_body_length
 
     /// The pages of the document, in order, each with the page of the
     /// imported file it belongs to.

@@ -170,12 +170,16 @@ private func pixels(_ pdf: Data) throws -> [[UInt8]] {
 func boundedForEachHoldsAWindow() async throws {
     let jobs = Array(0..<60)
     let live = LiveCount()
+    let order = FinishOrder()
     var consumed: [Int] = []
     try await RenderWork.boundedConcurrentForEach(jobs, limit: 4) { job in
         // Out of order on purpose: an early job that finishes last must not
-        // let the ones behind it pile up.
-        try await Task.sleep(for: .milliseconds(job.isMultiple(of: 5) ? 6 : 1))
+        // let the ones behind it pile up. Every fifth job waits for the one
+        // after it, which the window of four always has in flight with it.
+        if job.isMultiple(of: 5), job + 1 < jobs.count { await order.waitFor(job + 1) }
+
         live.produced()
+        await order.finish(job)
         return job * 10
     } consume: { position, value in
         #expect(value == jobs[position] * 10)

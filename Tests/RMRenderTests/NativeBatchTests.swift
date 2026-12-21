@@ -32,7 +32,8 @@ private func batchDocument(pages count: Int) throws -> [String: Data] {
     var random = SplitMix64(seed: 0xBA7C)
     func below(_ bound: Int) -> Int { Int(random.next() % UInt64(bound)) }
     let alphabet = Array(
-        "abcdefghijklmnopqrstuvwxyzàáâäåæçèéêëìíîïñòóôöøùúûüýąćęłńśźżčěřšžαβγδεζηθικλμνξπρστφχψωабвгдежзиклмнопрстуфхцчшщыэюя"
+        "abcdefghijklmnopqrstuvwxyzàáâäåæçèéêëìíîïñòóôöøùúûüýąćęłńśźżčěřšž"
+            + "αβγδεζηθικλμνξπρστφχψωабвгдежзиклмнопрстуфхцчшщыэюя"
     )
     func words(_ count: Int) -> String {
         let base = below(alphabet.count)

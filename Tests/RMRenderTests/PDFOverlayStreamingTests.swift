@@ -472,15 +472,19 @@ func concurrentWriteMatchesSequential(nativeDrawings: Bool) async throws {
     let limit = 3
     let window = Window()
     let positions = Dictionary(uniqueKeysWithValues: indices.enumerated().map { ($1, $0) })
+    let order = FinishOrder()
     try await PDFOverlayWriter().writeConcurrently(
         file: file, pages: try file.pages(), original: original, pageIndices: indices, to: concurrent, limit: limit
     ) { page in
         let position = try #require(positions[page])
         window.started(position, limit: limit)
         // The first of every few pages the slowest, so that the pages after
-        // it finish first and wait.
-        try await Task.sleep(for: .milliseconds(position.isMultiple(of: 4) ? 8 : 1))
+        // it finish first and wait: it waits for the next page, which the
+        // window of three always has in flight with it.
+        if position.isMultiple(of: 4), position + 1 < indices.count { await order.waitFor(position + 1) }
+
         window.finished(position)
+        await order.finish(position)
         return try #require(overlays[page])
     }
 
@@ -742,7 +746,8 @@ private func cyclicDrawing() -> Data {
     let bodies = [
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Resources << /XObject << /X1 5 0 R >> >> /Contents 4 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] "
+            + "/Resources << /XObject << /X1 5 0 R >> >> /Contents 4 0 R >>",
         "<< /Length \(content.utf8.count) >>\nstream\n\(content)\nendstream",
         """
         << /Type /XObject /Subtype /Form /BBox [0 0 200 300] /Resources << /XObject << /Me 5 0 R >> >> \
