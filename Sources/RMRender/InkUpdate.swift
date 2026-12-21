@@ -482,24 +482,16 @@ final class InkUpdate {
             open: start, close: start + 1, profile: profile, space: space, groupProfile: groupProfile,
             groupSpace: groupSpace, first: next
         )
-        var offsets: [Int: Int] = [:]
-        var generations: [Int: Int] = [:]
-
-        func begin(_ number: Int, generation: Int = 0) {
-            offsets[number] = sink.count
-            generations[number] = generation
-            sink.write("\(number) \(generation) obj\n")
-        }
-        func end() { sink.write("\nendobj\n") }
+        let objects = ObjectWriter(sink: sink)
 
         if base.bytes.last != 0x0A { sink.write("\n") }
 
         // A page's own drawing may leave its graphics state changed, and the
         // ink must start from PDF's initial one, as it would have.
         for (number, text) in [(numbers.open, "q\n"), (numbers.close, "Q\n")] {
-            begin(number)
+            objects.begin(number)
             sink.write("<< /Length \(text.utf8.count) >>\nstream\n\(text)\nendstream")
-            end()
+            objects.end()
         }
 
         if let profile = numbers.profile, let space = numbers.space {
@@ -508,21 +500,61 @@ final class InkUpdate {
                 throw RenderError.pdfContextUnavailable
             }
 
-            let deflated = PDFWriter.flate(icc)
-            begin(profile)
-            sink.write("<< /N 3 /Alternate /DeviceRGB /Length \(deflated.count) /Filter /FlateDecode >>\nstream\n")
-            sink.write(deflated)
-            sink.write("\nendstream")
-            end()
-            begin(space)
-            sink.write("[ /ICCBased \(profile) 0 R ]")
-            end()
+            objects.writeColorSpace(icc, profile: profile, space: space)
         }
 
         if let profile = numbers.groupProfile, let space = numbers.groupSpace {
             // The profile CoreGraphics' transparency layers blend in.
             guard let icc = PreparedInk.groupProfile else { throw RenderError.pdfContextUnavailable }
 
+            objects.writeColorSpace(icc, profile: profile, space: space)
+        }
+
+        try writeSpool(numbers: numbers, to: objects)
+        let invocations = writeTemplates(from: numbers.first + spool.count, to: objects)
+
+        for record in pages {
+            let page = basePages[record.index]
+            objects.begin(page.number, generation: base.generations[page.number] ?? 0)
+            let template = record.template.map { invocations[$0] }
+            sink.write(
+                PDFWriter.bytes(
+                    of: .dictionary(try extended(page, record, template: template, in: base, numbers: numbers)))
+            )
+            objects.end()
+        }
+
+        try objects.writeTrailer(of: base, start: start)
+    }
+
+    /// The objects of an update as they go into the sink, and where each
+    /// one began: what the cross-reference table is made of.
+    private final class ObjectWriter {
+        /// Where the objects are written.
+        let sink: PDFSink
+        /// The offset of each object written, by its number.
+        private var offsets: [Int: Int] = [:]
+        /// The generation of each object written, by its number.
+        private var generations: [Int: Int] = [:]
+
+        /// A writer into `sink`, with no object written yet.
+        init(sink: PDFSink) {
+            self.sink = sink
+        }
+
+        /// Opens object `number`, noting where it begins.
+        func begin(_ number: Int, generation: Int = 0) {
+            offsets[number] = sink.count
+            generations[number] = generation
+            sink.write("\(number) \(generation) obj\n")
+        }
+
+        /// Closes the object opened last.
+        func end() { sink.write("\nendobj\n") }
+
+        /// An ICC profile, deflated, as object `profile`, and the colour
+        /// space that names it as object `space`.
+        func writeColorSpace(_ icc: Data, profile: Int, space: Int) {
             let deflated = PDFWriter.flate(icc)
             begin(profile)
             sink.write("<< /N 3 /Alternate /DeviceRGB /Length \(deflated.count) /Filter /FlateDecode >>\nstream\n")
@@ -534,8 +566,36 @@ final class InkUpdate {
             end()
         }
 
+        /// The cross-reference table of every object written, and the
+        /// trailer that chains it to `base`'s.
+        func writeTrailer(of base: PDFFile, start: Int) throws {
+            let table = sink.count
+            sink.write(PDFOverlayWriter().crossReferenceTable(offsets, generations: generations))
+            var trailer: [String: PDFObject] = [
+                "Size": .integer(max(start, (offsets.keys.max() ?? 0) + 1)),
+                "Prev": .integer(base.lastCrossReference),
+            ]
+
+            // What identifies the document is CoreGraphics' word, carried over.
+            for key in ["Root", "Info", "ID"] {
+                if let value = base.trailer[key] { trailer[key] = value }
+            }
+
+            var text = Data("trailer\n".utf8)
+            PDFWriter.append(.dictionary(trailer), to: &text)
+            text.append(contentsOf: Array("\nstartxref\n\(table)\n%%EOF\n".utf8))
+            sink.write(text)
+            try sink.flush()
+        }
+    }
+
+    /// The spooled objects, numbered on from `numbers.first`: a group's
+    /// Form with its dictionary written around its operators, everything
+    /// else as it was spooled.
+    private func writeSpool(numbers: Numbers, to objects: ObjectWriter) throws {
+        let sink = objects.sink
         try spool.copy { index, body in
-            begin(numbers.first + index)
+            objects.begin(numbers.first + index)
 
             if let form = groupForms[index], let space = numbers.groupSpace {
                 let dictionary = PreparedInk.groupDictionary(
@@ -556,13 +616,18 @@ final class InkUpdate {
                 sink.write(body)
             }
 
-            end()
+            objects.end()
 
             if index.isMultiple(of: 64) { try sink.flush() }
         }
-        // The shared templates after the spooled objects: each one's objects,
-        // its Form, and the stream that draws it, `/RMIt Do`.
-        next = numbers.first + spool.count
+    }
+
+    /// The shared templates after the spooled objects, numbered from
+    /// `first`: each one's objects, its Form, and the stream that draws it,
+    /// `/RMIt Do`. Answers the Form and the stream of each, in order.
+    private func writeTemplates(from first: Int, to objects: ObjectWriter) -> [(form: Int, stream: Int)] {
+        let sink = objects.sink
+        var next = first
         var invocations: [(form: Int, stream: Int)] = []
 
         for template in templates {
@@ -570,52 +635,25 @@ final class InkUpdate {
             next += template.objects.count
 
             for object in template.objects {
-                begin(renumbering[object.number])
+                objects.begin(renumbering[object.number])
                 sink.write(PDFWriter.bytes(of: PDFOverlayWriter.renumbered(object.object, to: renumbering)))
-                end()
+                objects.end()
             }
 
             let form = next
             let stream = next + 1
             next += 2
-            begin(form)
+            objects.begin(form)
             sink.write(PDFWriter.bytes(of: PDFOverlayWriter.renumbered(template.form, to: renumbering)))
-            end()
+            objects.end()
             let text = "/\(Self.templateName) Do\n"
-            begin(stream)
+            objects.begin(stream)
             sink.write("<< /Length \(text.utf8.count) >>\nstream\n\(text)\nendstream")
-            end()
+            objects.end()
             invocations.append((form, stream))
         }
 
-        for record in pages {
-            let page = basePages[record.index]
-            begin(page.number, generation: base.generations[page.number] ?? 0)
-            let template = record.template.map { invocations[$0] }
-            sink.write(
-                PDFWriter.bytes(
-                    of: .dictionary(try extended(page, record, template: template, in: base, numbers: numbers)))
-            )
-            end()
-        }
-
-        let table = sink.count
-        sink.write(PDFOverlayWriter().crossReferenceTable(offsets, generations: generations))
-        var trailer: [String: PDFObject] = [
-            "Size": .integer(max(start, (offsets.keys.max() ?? 0) + 1)),
-            "Prev": .integer(base.lastCrossReference),
-        ]
-
-        // What identifies the document is CoreGraphics' word, carried over.
-        for key in ["Root", "Info", "ID"] {
-            if let value = base.trailer[key] { trailer[key] = value }
-        }
-
-        var text = Data("trailer\n".utf8)
-        PDFWriter.append(.dictionary(trailer), to: &text)
-        text.append(contentsOf: Array("\nstartxref\n\(table)\n%%EOF\n".utf8))
-        sink.write(text)
-        try sink.flush()
+        return invocations
     }
 
     /// The numbers of the update's own objects: the wrapper's two streams,
@@ -718,7 +756,7 @@ final class InkUpdate {
         /// the longer the document.
         private var memory: [UInt8] = []
         /// The spill file, once the memory limit is passed.
-        private var file: (handle: FileHandle, url: URL)?
+        private var file: (handle: FileHandle, scratch: ScratchOutput)?
         /// The length of each body, in order.
         private var lengths: [Int] = []
 
@@ -740,14 +778,22 @@ final class InkUpdate {
 
             if memory.count >= Self.memoryLimit {
                 if file == nil {
-                    let url = FileManager.default.temporaryDirectory
-                        .appendingPathComponent(".rmrender-ink-\(UUID().uuidString)")
+                    let scratch = ScratchOutput(
+                        url: FileManager.default.temporaryDirectory
+                            .appendingPathComponent(".rmrender-ink-\(UUID().uuidString)"))
 
-                    guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
+                    guard FileManager.default.createFile(atPath: scratch.url.path, contents: nil) else {
                         throw RenderError.pdfContextUnavailable
                     }
 
-                    file = (try FileHandle(forUpdating: url), url)
+                    // Created and not yet held: a handle that will not open
+                    // leaves the file to nobody unless it goes here.
+                    do {
+                        file = (try FileHandle(forUpdating: scratch.url), scratch)
+                    } catch {
+                        scratch.discard()
+                        throw error
+                    }
                 }
 
                 try file?.handle.write(contentsOf: memory)
@@ -810,10 +856,7 @@ final class InkUpdate {
 
         /// Closes and removes the spill file, if there is one.
         func discard() {
-            if let file {
-                try? file.handle.close()
-                try? FileManager.default.removeItem(at: file.url)
-            }
+            file?.scratch.discard(closing: file?.handle)
 
             file = nil
             memory = []

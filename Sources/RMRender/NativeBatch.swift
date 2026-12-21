@@ -42,7 +42,7 @@ final class NativeBatch {
     /// The run's PDF while it is being drawn.
     private struct Drawing {
         /// The file the sink writes.
-        let url: URL
+        let file: ScratchOutput
         /// The sink CoreGraphics writes the run into.
         let sink: PDFSink
         /// The PDF context the pages are drawn with.
@@ -57,7 +57,7 @@ final class NativeBatch {
     private var count = 0
 
     deinit {
-        if let drawing { try? FileManager.default.removeItem(at: drawing.url) }
+        drawing?.file.discard()
     }
 
     /// A page of `mediaBox` drawn by `draw` — from a fresh graphics state,
@@ -98,30 +98,31 @@ final class NativeBatch {
             drawing.context.closePDF()
             try drawing.sink.close()
         } catch {
-            try? FileManager.default.removeItem(at: drawing.url)
+            drawing.file.discard()
             throw error
         }
 
-        return drawing.url
+        return drawing.file.url
     }
 
     /// The document, begun at its first page.
     private func opened(_ mediaBox: CGRect) throws -> Drawing {
         if let drawing { return drawing }
 
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent(".rmrender-native-\(UUID().uuidString).pdf")
-        let sink = try PDFSink(url: url)
+        let file = ScratchOutput(
+            url: FileManager.default.temporaryDirectory
+                .appendingPathComponent(".rmrender-native-\(UUID().uuidString).pdf"))
+        let sink = try PDFSink(url: file.url)
         // A default only: every page states its own box.
         var box = mediaBox
 
         guard let consumer = sink.consumer(), let context = CGContext(consumer: consumer, mediaBox: &box, nil) else {
             try? sink.close()
-            try? FileManager.default.removeItem(at: url)
+            file.discard()
             throw RenderError.pdfContextUnavailable
         }
 
-        let drawing = Drawing(url: url, sink: sink, context: context, masks: InkMaskLedger())
+        let drawing = Drawing(file: file, sink: sink, context: context, masks: InkMaskLedger())
         self.drawing = drawing
         return drawing
     }

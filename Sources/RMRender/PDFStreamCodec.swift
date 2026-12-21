@@ -39,7 +39,17 @@ enum PDFStreamCodec {
         }
 
         let decoded = try inflated(bytes, limit: limit)
-        var params = dictionary["DecodeParms"]
+
+        guard let options = try predictorOptions(dictionary["DecodeParms"]) else { return decoded }
+
+        return try unpredicted(decoded, options: options)
+    }
+
+    /// The single `/DecodeParms` dictionary of a one-filter stream, or `nil`
+    /// when the stream has none. Every predictor parameter it names has to be
+    /// an integer.
+    private static func predictorOptions(_ parameters: PDFObject?) throws -> [String: PDFObject]? {
+        var params = parameters
 
         if case .array(let values) = params {
             guard values.count == 1 else { throw PDFReadError.malformed("invalid DecodeParms array") }
@@ -47,7 +57,7 @@ enum PDFStreamCodec {
             params = values.first
         }
 
-        if params == nil || params == .null { return decoded }
+        if params == nil || params == .null { return nil }
 
         guard case .dictionary(let options) = params else { throw PDFReadError.malformed("invalid DecodeParms") }
 
@@ -57,6 +67,13 @@ enum PDFStreamCodec {
             }
         }
 
+        return options
+    }
+
+    /// `decoded` with the predictor of `options` undone: none, TIFF (2) or
+    /// one of the PNG ones (10 to 15), over rows of `/Columns` × `/Colors`
+    /// bytes.
+    private static func unpredicted(_ decoded: Data, options: [String: PDFObject]) throws -> Data {
         let predictor = options["Predictor"]?.integerValue ?? 1
 
         if predictor == 1 { return decoded }
@@ -74,24 +91,34 @@ enum PDFStreamCodec {
         guard !decoded.isEmpty else { throw PDFReadError.malformed("a predictor over no data") }
 
         let width = columns * colors
-        var result = [UInt8](decoded)
 
-        if predictor == 2 {
-            guard result.count.isMultiple(of: width) else { throw PDFReadError.malformed("TIFF predictor length") }
-
-            for row in stride(from: 0, to: result.count, by: width) {
-                for x in colors..<width { result[row + x] &+= result[row + x - colors] }
-            }
-
-            return Data(result)
-        }
+        if predictor == 2 { return try tiffUnpredicted([UInt8](decoded), width: width, colors: colors) }
 
         guard (10...15).contains(predictor), decoded.count.isMultiple(of: width + 1) else {
             throw PDFReadError.malformed("PNG predictor length")
         }
 
-        let input = result
-        result = []
+        return try pngUnpredicted([UInt8](decoded), width: width, colors: colors)
+    }
+
+    /// The TIFF predictor undone: each byte of a row is stored as its
+    /// difference from the one `colors` bytes before it.
+    private static func tiffUnpredicted(_ bytes: [UInt8], width: Int, colors: Int) throws -> Data {
+        var result = bytes
+
+        guard result.count.isMultiple(of: width) else { throw PDFReadError.malformed("TIFF predictor length") }
+
+        for row in stride(from: 0, to: result.count, by: width) {
+            for x in colors..<width { result[row + x] &+= result[row + x - colors] }
+        }
+
+        return Data(result)
+    }
+
+    /// The PNG predictors undone: every row opens with the kind of its
+    /// filter, and its bytes are told against the row above.
+    private static func pngUnpredicted(_ input: [UInt8], width: Int, colors: Int) throws -> Data {
+        var result: [UInt8] = []
         result.reserveCapacity(input.count / (width + 1) * width)
         var previous = [UInt8](repeating: 0, count: width)
 
@@ -106,22 +133,7 @@ enum PDFStreamCodec {
                 let left = x >= colors ? Int(row[x - colors]) : 0
                 let up = Int(previous[x])
                 let upperLeft = x >= colors ? Int(previous[x - colors]) : 0
-                var prediction = 0
-
-                switch kind {
-                case 1: prediction = left
-                case 2: prediction = up
-                case 3: prediction = (left + up) / 2
-                case 4:
-                    let value = left + up - upperLeft
-                    let a = abs(value - left)
-                    let b = abs(value - up)
-                    let c = abs(value - upperLeft)
-                    prediction = a <= b && a <= c ? left : b <= c ? up : upperLeft
-                default: break
-                }
-
-                row[x] &+= UInt8(prediction)
+                row[x] &+= UInt8(pngPrediction(kind, left: left, up: up, upperLeft: upperLeft))
             }
 
             result.append(contentsOf: row)
@@ -129,6 +141,23 @@ enum PDFStreamCodec {
         }
 
         return Data(result)
+    }
+
+    /// What PNG filter `kind` predicts a byte to be from its neighbours: the
+    /// one to the left, the one above, and the one above that to the left.
+    private static func pngPrediction(_ kind: UInt8, left: Int, up: Int, upperLeft: Int) -> Int {
+        switch kind {
+        case 1: return left
+        case 2: return up
+        case 3: return (left + up) / 2
+        case 4:
+            let value = left + up - upperLeft
+            let a = abs(value - left)
+            let b = abs(value - up)
+            let c = abs(value - upperLeft)
+            return a <= b && a <= c ? left : b <= c ? up : upperLeft
+        default: return 0
+        }
     }
 
     /// A zlib stream inflated into a buffer that grows with the output and

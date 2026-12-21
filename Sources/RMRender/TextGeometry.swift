@@ -98,92 +98,25 @@ struct TextGeometry {
         left = text.originX + TypeMetrics.textInset
 
         var laid: [Paragraph] = []
-        // The baseline of the line being laid out, and the top of the box the
-        // paragraph occupies. They move together — the difference between them
-        // is the drop of the very first line — and they are kept apart because
-        // they answer different questions: one is where the letters sit, the
-        // other is where the file counts handwriting from.
-        var baseline = text.originY
-        var origin = text.originY
-        var started = false
-        // A counter per level of nesting. A run is broken by anything that is
-        // not a list item, and going back up a level starts the level below
-        // from one again — the tablet numbers `1, 2, a, b, i, ii, 3`, where the
-        // three follows the two.
-        var ordinals: [Int: Int] = [:]
-        // And which family held that level last. A run of one family breaks a
-        // run of another: seen on the tablet's export of
-        //
-        //     • apple   • pear   1. first   2. second   • plum   1. first again
-        //
-        // where the tablet writes 1. and 2. after the bullets, and 1. again
-        // after the plum. Counting by level alone would make those 3., 4. and
-        // 6. — the bullets would quietly advance the numbered run, and nothing
-        // in the file could say otherwise: the ordinal is not stored in it at
-        // all.
-        var families: [Int: ListFamily] = [:]
-        var previous: ParagraphFormat?
-        var previousText = ""
+        var cursor = Cursor(top: text.originY)
+        var counter = ListCounter()
 
         for (number, paragraph) in text.lines.enumerated() {
             let format = text.formats[number]
-            let style = format?.style
             let level = format?.level ?? 1
             // A level of nesting is a whole indent, the same 48 units again.
             let indent =
-                style?.isListItem == true
+                format?.style?.isListItem == true
                 ? TypeMetrics.listIndent * Double(level)
                 : 0
-            var ordinal = 0
-
-            if style?.isListItem == true {
-                ordinals = ordinals.filter { $0.key <= level }
-                families = families.filter { $0.key <= level }
-
-                // Coming back up a level keeps the count below it — the
-                // tablet numbers `1, 2, a, b, i, ii, 3` — but only while the
-                // family holds. Change of family, fresh count.
-                if families[level] != style?.listFamily {
-                    families[level] = style?.listFamily
-                    ordinals[level] = 0
-                }
-
-                ordinal = (ordinals[level] ?? 0) + 1
-                ordinals[level] = ordinal
-            } else {
-                ordinals = [:]
-                families = [:]
-            }
-
+            let ordinal = counter.ordinal(of: format, level: level)
             let (size, face) = Self.face(for: format)
-
-            if !started {
-                // The origin is the corner of a box: the text sits four units
-                // inside it, and the first baseline an ascent below that.
-                baseline += TypeMetrics.firstBaselineDrop(size: size, text: paragraph)
-            } else {
-                // Both paragraphs decide the step — the line about to be set
-                // and the room the one above leaves; there is no extra gap on
-                // leaving a list. The text rides along because the body's
-                // line height depends on its scripts.
-                let step = TypeMetrics.step(
-                    from: previous, to: format,
-                    text: paragraph, previousText: previousText
-                )
-                baseline += step
-                origin += step
-            }
-
-            started = true
-            previous = format
-            previousText = paragraph
-
-            let anchorOrigin = origin
-            let firstBaseline = baseline
-
+            cursor.advance(to: format, text: paragraph, size: size)
+            let anchorOrigin = cursor.origin
+            let firstBaseline = cursor.baseline
+            let rightToLeft = Self.isRightToLeft(paragraph)
             var typesetter: CTTypesetter?
             var lines: [Line] = []
-            let rightToLeft = Self.isRightToLeft(paragraph)
 
             if !paragraph.isEmpty {
                 let attributed = Self.attributed(
@@ -195,37 +128,7 @@ struct TextGeometry {
                 )
                 let made = CTTypesetterCreateWithAttributedString(attributed)
                 typesetter = made
-                let length = attributed.length
-                let storage = attributed.string as NSString
-                var start = 0
-
-                while start < length {
-                    let count = CTTypesetterSuggestLineBreak(made, start, usable - indent)
-                    // A width too small for even one character would spin here
-                    // forever; one character a line is ugly but finite.
-                    let taken = Self.keepingHangulWords(
-                        max(count, 1), from: start, in: storage
-                    )
-
-                    if !lines.isEmpty {
-                        // A wrapped continuation stands closer than a new
-                        // paragraph: it is a line, not a paragraph, and asks
-                        // for no space above it. The height is the new line's
-                        // own — it depends on the line's scripts
-                        // (`TypeMetrics.lineHeight(of:text:)`).
-                        let step = TypeMetrics.lineHeight(
-                            of: format,
-                            text: storage.substring(with: NSRange(location: start, length: taken))
-                        )
-                        baseline += step
-                        origin += step
-                    }
-
-                    lines.append(
-                        Line(range: CFRange(location: start, length: taken), baseline: baseline)
-                    )
-                    start += taken
-                }
+                lines = Self.wrap(attributed, with: made, format: format, width: usable - indent, cursor: &cursor)
             }
 
             laid.append(
@@ -249,6 +152,147 @@ struct TextGeometry {
         }
 
         paragraphs = laid
+    }
+
+    /// Where the layout stands as it goes down the text: the baseline of the
+    /// line being laid out, and the top of the box the paragraph occupies.
+    ///
+    /// They move together — the difference between them is the drop of the
+    /// very first line — and they are kept apart because they answer
+    /// different questions: one is where the letters sit, the other is where
+    /// the file counts handwriting from.
+    private struct Cursor {
+        /// The baseline of the line being laid out.
+        var baseline: Double
+        /// The top of the box the current paragraph occupies.
+        var origin: Double
+        /// Whether a paragraph has been laid out yet.
+        var started = false
+        /// The format of the paragraph above.
+        var previous: ParagraphFormat?
+        /// The text of the paragraph above.
+        var previousText = ""
+
+        /// A cursor at the text's origin, before its first paragraph.
+        init(top: Double) {
+            baseline = top
+            origin = top
+        }
+
+        /// Moves down to the first line of a paragraph of `format` and `text`.
+        mutating func advance(to format: ParagraphFormat?, text: String, size: Double) {
+            if !started {
+                // The origin is the corner of a box: the text sits four units
+                // inside it, and the first baseline an ascent below that.
+                baseline += TypeMetrics.firstBaselineDrop(size: size, text: text)
+            } else {
+                // Both paragraphs decide the step — the line about to be set
+                // and the room the one above leaves; there is no extra gap on
+                // leaving a list. The text rides along because the body's
+                // line height depends on its scripts.
+                let step = TypeMetrics.step(
+                    from: previous, to: format,
+                    text: text, previousText: previousText
+                )
+                baseline += step
+                origin += step
+            }
+
+            started = true
+            previous = format
+            previousText = text
+        }
+
+        /// Moves down one wrapped line of `text` in a paragraph of `format`.
+        mutating func wrap(_ format: ParagraphFormat?, text: String) {
+            // A wrapped continuation stands closer than a new paragraph: it
+            // is a line, not a paragraph, and asks for no space above it. The
+            // height is the new line's own — it depends on the line's scripts
+            // (`TypeMetrics.lineHeight(of:text:)`).
+            let step = TypeMetrics.lineHeight(of: format, text: text)
+            baseline += step
+            origin += step
+        }
+    }
+
+    /// What each item of a list is numbered, counted as the paragraphs go by.
+    ///
+    /// A counter per level of nesting. A run is broken by anything that is
+    /// not a list item, and going back up a level starts the level below from
+    /// one again — the tablet numbers `1, 2, a, b, i, ii, 3`, where the three
+    /// follows the two.
+    private struct ListCounter {
+        /// The count so far at each level.
+        private var ordinals: [Int: Int] = [:]
+        /// And which family held that level last. A run of one family breaks
+        /// a run of another: seen on the tablet's export of
+        ///
+        ///     • apple   • pear   1. first   2. second   • plum   1. first again
+        ///
+        /// where the tablet writes 1. and 2. after the bullets, and 1. again
+        /// after the plum. Counting by level alone would make those 3., 4. and
+        /// 6. — the bullets would quietly advance the numbered run, and
+        /// nothing in the file could say otherwise: the ordinal is not stored
+        /// in it at all.
+        private var families: [Int: ListFamily] = [:]
+
+        /// The number of a paragraph of `format` at `level`, or 0 for one
+        /// that is not a list item, which ends every run.
+        mutating func ordinal(of format: ParagraphFormat?, level: Int) -> Int {
+            let style = format?.style
+
+            guard style?.isListItem == true else {
+                ordinals = [:]
+                families = [:]
+                return 0
+            }
+
+            ordinals = ordinals.filter { $0.key <= level }
+            families = families.filter { $0.key <= level }
+
+            // Coming back up a level keeps the count below it — the tablet
+            // numbers `1, 2, a, b, i, ii, 3` — but only while the family
+            // holds. Change of family, fresh count.
+            if families[level] != style?.listFamily {
+                families[level] = style?.listFamily
+                ordinals[level] = 0
+            }
+
+            let ordinal = (ordinals[level] ?? 0) + 1
+            ordinals[level] = ordinal
+            return ordinal
+        }
+    }
+
+    /// The visual lines of `attributed` set `width` wide, moving `cursor`
+    /// down a line for each line after the first.
+    private static func wrap(
+        _ attributed: NSAttributedString,
+        with typesetter: CTTypesetter,
+        format: ParagraphFormat?,
+        width: Double,
+        cursor: inout Cursor
+    ) -> [Line] {
+        let length = attributed.length
+        let storage = attributed.string as NSString
+        var lines: [Line] = []
+        var start = 0
+
+        while start < length {
+            let count = CTTypesetterSuggestLineBreak(typesetter, start, width)
+            // A width too small for even one character would spin here
+            // forever; one character a line is ugly but finite.
+            let taken = keepingHangulWords(max(count, 1), from: start, in: storage)
+
+            if !lines.isEmpty {
+                cursor.wrap(format, text: storage.substring(with: NSRange(location: start, length: taken)))
+            }
+
+            lines.append(Line(range: CFRange(location: start, length: taken), baseline: cursor.baseline))
+            start += taken
+        }
+
+        return lines
     }
 
     /// Where the text's frame ends: the last baseline, the descent of the

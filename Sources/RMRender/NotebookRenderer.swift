@@ -355,10 +355,9 @@ public struct NotebookRenderer: Sendable {
     /// that names its paper names it on the first page it wrote, and one
     /// that does not would cost every page for nothing.
     public func pageGeometry(index: DocumentFiles, owner: String?) async -> PageGeometry {
-        let pageEntries = index.files.filter { $0.fileExtension == "rm" }
-        let content = try? await blobs.content(in: index, owner: owner)
-        let layout = layout(pageEntries, content: content)
+        let layout = await orderedLayout(index: index, owner: owner)
         var declared: CGSize?
+
         for page in layout.pages.lazy.filter({ $0.entry != nil }).prefix(3) {
             guard let entry = page.entry,
                 let data = try? await blobs.data(hash: entry.hash, name: entry.name, owner: owner),
@@ -659,6 +658,10 @@ public struct NotebookRenderer: Sendable {
         onUnfetched(unfetched.count)
     }
 
+    // The jobs, the one bounded map that fetches and parses them, and the
+    // pass that puts the results back in page order share the job list and
+    // its ledgers; cut apart, each step would take all of them.
+    // swiftlint:disable function_body_length
     /// Everything up to the drawing, with `keep` deciding what of each
     /// parsed page is held: all of it for `parsed`, nothing for a render
     /// that parses again as it draws. What the walk itself needs of a page —
@@ -961,6 +964,7 @@ public struct NotebookRenderer: Sendable {
             spool: spool
         )
     }
+    // swiftlint:enable function_body_length
 
     /// What the walk keeps of a page — `keep`'s share — and what it needs of
     /// it itself, taken while the page is at hand.
@@ -1011,11 +1015,9 @@ public struct NotebookRenderer: Sendable {
         maximumPages: Int? = nil,
         includesUnlistedPages: Bool = true
     ) async -> [OrderedPage] {
-        let pageEntries = index.files.filter { $0.fileExtension == "rm" }
-        let content = try? await blobs.content(in: index, owner: nil)
-        return layout(
-            pageEntries,
-            content: content,
+        return await orderedLayout(
+            index: index,
+            owner: nil,
             includesUnlistedPages: includesUnlistedPages,
             maximumPages: maximumPages
         ).pages.map {
@@ -1089,6 +1091,27 @@ public struct NotebookRenderer: Sendable {
             cut.documentPageCount = documentPageCount
             return cut
         }
+    }
+
+    /// The layout of the document's page files, read with its `.content`
+    /// where that can be fetched and without it where it cannot: a missing or
+    /// unreadable `.content` lays the pages out in index order rather than
+    /// failing. For the callers that only report on the document; the render
+    /// itself fetches `.content` with `try` and fails with it.
+    private func orderedLayout(
+        index: DocumentFiles,
+        owner: String?,
+        includesUnlistedPages: Bool = true,
+        maximumPages: Int? = nil
+    ) async -> Layout {
+        let pageEntries = index.files.filter { $0.fileExtension == "rm" }
+        let content = try? await blobs.content(in: index, owner: owner)
+        return layout(
+            pageEntries,
+            content: content,
+            includesUnlistedPages: includesUnlistedPages,
+            maximumPages: maximumPages
+        )
     }
 
     /// `includesUnlistedPages` drops the page files a page list leaves out;

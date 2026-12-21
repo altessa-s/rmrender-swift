@@ -2,10 +2,10 @@
 // Use of this source code is governed by an MIT-style license that can be
 // found in the LICENSE file.
 
-import Compression
 import CoreGraphics
 import CryptoKit
 import Foundation
+import zlib
 
 /// Writing PDF objects back out.
 ///
@@ -20,66 +20,60 @@ enum PDFWriter {
         return out
     }
 
+    /// The zlib level every stream the package writes is deflated at: 5,
+    /// the level the system encoder this replaced used, so that what a page
+    /// costs to write stays what it was.
+    static let flateLevel: Int32 = 5
+
     /// `data` as a zlib stream, the way `/FlateDecode` wants it: the two
-    /// header bytes, the deflate blocks, the Adler-32 of the input. The
-    /// system encoder gives the blocks alone; the rest is wrapped here.
-    /// Falls back to a stored block when the encoder declines, so that a
+    /// header bytes, the deflate blocks, the Adler-32 of the input — all of
+    /// it zlib's own, the library the reader (`PDFStreamCodec`) inflates
+    /// with. Falls back to stored blocks when zlib declines, so that a
     /// stream is always a valid zlib stream.
     static func flate(_ data: Data) -> Data {
-        var out = Data([0x78, 0x9C])
-        let capacity = data.count + data.count / 100 + 64
-        var encoded = [UInt8](repeating: 0, count: capacity)
-        let written = data.withUnsafeBytes { source -> Int in
-
-            guard let base = source.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return 0 }
-
-            return compression_encode_buffer(&encoded, capacity, base, data.count, nil, COMPRESSION_ZLIB)
-        }
-
-        if written > 0 {
-            out.append(contentsOf: encoded[0..<written])
-        } else {
-            // Stored blocks: uncompressed, each with its length and the
-            // one's complement of it, the last one flagged final. A block
-            // holds 65535 bytes at most, so the input is cut to fit.
-            let blockSize = 65535
-            var start = 0
-
-            repeat {
-                let end = min(start + blockSize, data.count)
-                let length = UInt16(end - start)
-                out.append(end == data.count ? 0x01 : 0x00)
-                out.append(contentsOf: [UInt8(length & 0xFF), UInt8(length >> 8)])
-                out.append(contentsOf: [UInt8(~length & 0xFF), UInt8(~length >> 8)])
-                out.append(data[data.startIndex + start..<data.startIndex + end])
-                start = end
-            } while start < data.count
-        }
-
-        // Reduced every 5552 bytes rather than every byte: the most that
-        // can be summed before `b` would overflow 32 bits. Every page of an
-        // overlay passes through here, so the per-byte division showed.
-        var a: UInt32 = 1
-        var b: UInt32 = 0
-        data.withUnsafeBytes { buffer in
-            var start = 0
-
-            while start < buffer.count {
-                let end = min(start + 5552, buffer.count)
-
-                for byte in buffer[start..<end] {
-                    a += UInt32(byte)
-                    b += a
-                }
-
-                a %= 65521
-                b %= 65521
-                start = end
+        var length = compressBound(uLong(data.count))
+        var out = Data(count: Int(length))
+        let status = out.withUnsafeMutableBytes { destination in
+            data.withUnsafeBytes { source in
+                compress2(
+                    destination.baseAddress?.assumingMemoryBound(to: Bytef.self), &length,
+                    source.baseAddress?.assumingMemoryBound(to: Bytef.self), uLong(data.count), flateLevel
+                )
             }
         }
-        let adler = (b << 16) | a
-        out.append(contentsOf: [UInt8(adler >> 24), UInt8((adler >> 16) & 0xFF)])
-        out.append(contentsOf: [UInt8((adler >> 8) & 0xFF), UInt8(adler & 0xFF)])
+
+        guard status == Z_OK else { return stored(data) }
+
+        out.count = Int(length)
+        return out
+    }
+
+    /// `data` as a zlib stream of stored blocks: uncompressed, each with its
+    /// length and the one's complement of it, the last one flagged final,
+    /// and zlib's Adler-32 of the input after them. A block holds 65535
+    /// bytes at most, so the input is cut to fit.
+    private static func stored(_ data: Data) -> Data {
+        var out = Data([0x78, 0x01])
+        let blockSize = 65535
+        var start = 0
+        var adler = adler32(0, nil, 0)
+
+        repeat {
+            let end = min(start + blockSize, data.count)
+            let length = UInt16(end - start)
+            let block = data[data.startIndex + start..<data.startIndex + end]
+            out.append(end == data.count ? 0x01 : 0x00)
+            out.append(contentsOf: [UInt8(length & 0xFF), UInt8(length >> 8)])
+            out.append(contentsOf: [UInt8(~length & 0xFF), UInt8(~length >> 8)])
+            out.append(block)
+            adler = block.withUnsafeBytes {
+                adler32(adler, $0.baseAddress?.assumingMemoryBound(to: Bytef.self), uInt($0.count))
+            }
+            start = end
+        } while start < data.count
+
+        out.append(contentsOf: [UInt8(adler >> 24 & 0xFF), UInt8(adler >> 16 & 0xFF)])
+        out.append(contentsOf: [UInt8(adler >> 8 & 0xFF), UInt8(adler & 0xFF)])
         return out
     }
 
@@ -648,7 +642,7 @@ public struct PDFOverlayWriter: Sendable {
         /// Where the finished file goes.
         private let output: URL
         /// The file the update is written to before it is moved to `output`.
-        private let temporary: URL
+        private let temporary: ScratchOutput
         /// The handle of `temporary`.
         private let handle: FileHandle
         /// How many of `pageIndices` have been written.
@@ -709,8 +703,9 @@ public struct PDFOverlayWriter: Sendable {
                 throw PDFReadError.malformed("a trailer /Size of \(size)")
             }
 
-            let temporary = output.deletingLastPathComponent()
-                .appendingPathComponent(".rmrender-\(UUID().uuidString).pdf")
+            let temporary = ScratchOutput(
+                url: output.deletingLastPathComponent()
+                    .appendingPathComponent(".rmrender-\(UUID().uuidString).pdf"))
             let handle: FileHandle
 
             do {
@@ -719,10 +714,10 @@ public struct PDFOverlayWriter: Sendable {
                 // elsewhere. Read into `Data` and written back, the original
                 // would be in the process twice over — once mapped, once
                 // dirty — on exactly the book this is all for.
-                try FileManager.default.copyItem(at: original.resolvingSymlinksInPath(), to: temporary)
-                handle = try FileHandle(forWritingTo: temporary)
+                try FileManager.default.copyItem(at: original.resolvingSymlinksInPath(), to: temporary.url)
+                handle = try FileHandle(forWritingTo: temporary.url)
             } catch {
-                try? FileManager.default.removeItem(at: temporary)
+                temporary.discard()
                 throw error
             }
 
@@ -735,8 +730,7 @@ public struct PDFOverlayWriter: Sendable {
                     throw PDFReadError.malformed("the original changed after it was read")
                 }
             } catch {
-                try? handle.close()
-                try? FileManager.default.removeItem(at: temporary)
+                temporary.discard(closing: handle)
                 throw error
             }
 
@@ -905,57 +899,10 @@ public struct PDFOverlayWriter: Sendable {
 
             var dictionary = page.dictionary
 
-            if let box = prepared.box {
-                // Written onto the page itself even where the original left
-                // the box to the page tree to say: a value inherited from the
-                // parent would go on applying to every other page too.
-                dictionary["MediaBox"] = writer.rectangle(box)
+            if let box = prepared.box { resize(&dictionary, of: page, to: box) }
 
-                // The crop box is what a reader actually shows, and a page
-                // that declares none takes the media box. Leaving an old one
-                // behind would crop the marks back off. An intentional crop smaller
-                // than the sheet remains the user's chosen visible area.
-                if let crop = page.cropBox, crop != page.mediaBox {
-                    dictionary["CropBox"] = writer.rectangle(crop)
-                } else {
-                    dictionary["CropBox"] = writer.rectangle(box)
-                }
-
-                // The sheet's original extent, kept the way the tablet's own
-                // export keeps it: once the media box has grown, nothing else
-                // in the file says which part of it is the imported page.
-                if let sheet = page.mediaBox { dictionary["ArtBox"] = writer.rectangle(sheet) }
-            }
-
-            // Scope overlay names inside a Form: the source may already use
-            // any of the names emitted by MarkContentStream or a public caller.
             var resources = try file.resolve(page.resources).dictionaryValue ?? [:]
-            var scoped = resources
-            var scopedStates = try file.resolve(resources["ExtGState"]).dictionaryValue ?? [:]
-            var scopedObjects = try file.resolve(resources["XObject"]).dictionaryValue ?? [:]
-            scopedStates.merge(states) { _, added in added }
-            scopedObjects.merge(stencils) { _, added in added }
-
-            if let native = prepared.native {
-                let form = emit(native: native)
-                scopedObjects["RMNative"] = .reference(number: form, generation: 0)
-            }
-
-            if let ink = prepared.ink {
-                let form = emit(native: ink)
-                scopedObjects[InkForm.name] = .reference(number: form, generation: 0)
-            }
-
-            scoped["ExtGState"] = .dictionary(scopedStates)
-            scoped["XObject"] = .dictionary(scopedObjects)
-            let form = emit(
-                writer.stream(
-                    [
-                        "Type": .name("XObject"), "Subtype": .name("Form"),
-                        "BBox": writer.rectangle(prepared.box ?? page.mediaBox ?? .zero),
-                        "Resources": .dictionary(scoped),
-                        "Filter": .name("FlateDecode"),
-                    ], prepared.content))
+            let form = try overlayForm(prepared, on: page, resources: resources, states: states, stencils: stencils)
             var objects = try file.resolve(resources["XObject"]).dictionaryValue ?? [:]
             var name = "RMOverlay"
 
@@ -978,6 +925,71 @@ public struct PDFOverlayWriter: Sendable {
             _ = emit(.dictionary(dictionary), number: page.number)
 
             if pending.count >= 1 << 20 { try flush() }
+        }
+
+        /// The page's boxes for a sheet grown to `box`, written onto the
+        /// page's own `dictionary`.
+        private func resize(_ dictionary: inout [String: PDFObject], of page: PDFFile.Page, to box: CGRect) {
+            // Written onto the page itself even where the original left
+            // the box to the page tree to say: a value inherited from the
+            // parent would go on applying to every other page too.
+            dictionary["MediaBox"] = writer.rectangle(box)
+
+            // The crop box is what a reader actually shows, and a page
+            // that declares none takes the media box. Leaving an old one
+            // behind would crop the marks back off. An intentional crop smaller
+            // than the sheet remains the user's chosen visible area.
+            if let crop = page.cropBox, crop != page.mediaBox {
+                dictionary["CropBox"] = writer.rectangle(crop)
+            } else {
+                dictionary["CropBox"] = writer.rectangle(box)
+            }
+
+            // The sheet's original extent, kept the way the tablet's own
+            // export keeps it: once the media box has grown, nothing else
+            // in the file says which part of it is the imported page.
+            if let sheet = page.mediaBox { dictionary["ArtBox"] = writer.rectangle(sheet) }
+        }
+
+        /// The Form that draws the overlay of `prepared` on `page`, written
+        /// out, and its number. Its resources are the page's own
+        /// (`resources`) with the overlay's states, stencils and drawings
+        /// added under the names its content says them.
+        private func overlayForm(
+            _ prepared: PreparedPage,
+            on page: PDFFile.Page,
+            resources: [String: PDFObject],
+            states: [String: PDFObject],
+            stencils: [String: PDFObject]
+        ) throws -> Int {
+            // Scope overlay names inside a Form: the source may already use
+            // any of the names emitted by MarkContentStream or a public caller.
+            var scoped = resources
+            var scopedStates = try file.resolve(resources["ExtGState"]).dictionaryValue ?? [:]
+            var scopedObjects = try file.resolve(resources["XObject"]).dictionaryValue ?? [:]
+            scopedStates.merge(states) { _, added in added }
+            scopedObjects.merge(stencils) { _, added in added }
+
+            if let native = prepared.native {
+                let form = emit(native: native)
+                scopedObjects["RMNative"] = .reference(number: form, generation: 0)
+            }
+
+            if let ink = prepared.ink {
+                let form = emit(native: ink)
+                scopedObjects[InkForm.name] = .reference(number: form, generation: 0)
+            }
+
+            scoped["ExtGState"] = .dictionary(scopedStates)
+            scoped["XObject"] = .dictionary(scopedObjects)
+            return emit(
+                writer.stream(
+                    [
+                        "Type": .name("XObject"), "Subtype": .name("Form"),
+                        "BBox": writer.rectangle(prepared.box ?? page.mediaBox ?? .zero),
+                        "Resources": .dictionary(scoped),
+                        "Filter": .name("FlateDecode"),
+                    ], prepared.content))
         }
 
         /// The cross-reference and the trailer, and the copy put where it
@@ -1039,17 +1051,12 @@ public struct PDFOverlayWriter: Sendable {
             try flush()
             try handle.close()
 
-            // POSIX rename replaces an existing destination atomically on its volume.
-            guard rename(temporary.path, output.path) == 0 else {
-                try? FileManager.default.removeItem(at: temporary)
-                throw CocoaError(.fileWriteUnknown)
-            }
+            try temporary.commit(to: output)
         }
 
         /// The half-written copy removed, `output` left as it was.
         func abandon() {
-            try? handle.close()
-            try? FileManager.default.removeItem(at: temporary)
+            temporary.discard(closing: handle)
         }
     }
 
@@ -1161,6 +1168,28 @@ public struct PDFOverlayWriter: Sendable {
         )
     }
 
+    /// One graphics state of written ink as the dictionary a PDF names it
+    /// by: `/ca 0.5`, `/BM /Darken` — a key and its value, as `InkStream`
+    /// says them. A value that is neither a name nor a number is refused.
+    private static func inkState(_ entries: String) throws -> [String: PDFObject] {
+        var dictionary: [String: PDFObject] = ["Type": .name("ExtGState")]
+        let tokens = entries.split(separator: " ")
+
+        for pair in stride(from: 0, to: tokens.count - 1, by: 2) where tokens[pair].hasPrefix("/") {
+            let value = tokens[pair + 1]
+
+            guard value.hasPrefix("/") || Double(value) != nil else {
+                throw PDFReadError.malformed("an ink state of \(entries)")
+            }
+
+            dictionary[String(tokens[pair].dropFirst())] =
+                value.hasPrefix("/")
+                ? .name(String(value.dropFirst())) : .real(Double(value) ?? 0)
+        }
+
+        return dictionary
+    }
+
     /// A page's written ink as a Form and the objects it names, numbered
     /// from nought as a native drawing's are: the profile and the colour
     /// space where the ink is coloured, then its graphics states, then its
@@ -1192,24 +1221,7 @@ public struct PDFOverlayWriter: Sendable {
         var states: [String: PDFObject] = [:]
 
         for (index, entries) in form.ink.states.enumerated() {
-            var dictionary: [String: PDFObject] = ["Type": .name("ExtGState")]
-            // `/ca 0.5`, `/BM /Darken`: a key and its value, as `InkStream`
-            // says them.
-            let tokens = entries.split(separator: " ")
-
-            for pair in stride(from: 0, to: tokens.count - 1, by: 2) where tokens[pair].hasPrefix("/") {
-                let value = tokens[pair + 1]
-
-                guard value.hasPrefix("/") || Double(value) != nil else {
-                    throw PDFReadError.malformed("an ink state of \(entries)")
-                }
-
-                dictionary[String(tokens[pair].dropFirst())] =
-                    value.hasPrefix("/")
-                    ? .name(String(value.dropFirst())) : .real(Double(value) ?? 0)
-            }
-
-            states["\(InkStream.statePrefix)\(index)"] = reference(add(.dictionary(dictionary)))
+            states["\(InkStream.statePrefix)\(index)"] = reference(add(.dictionary(try Self.inkState(entries))))
         }
 
         if !states.isEmpty { resources["ExtGState"] = .dictionary(states) }

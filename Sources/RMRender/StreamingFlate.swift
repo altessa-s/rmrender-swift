@@ -2,13 +2,13 @@
 // Use of this source code is governed by an MIT-style license that can be
 // found in the LICENSE file.
 
-import Compression
 import Foundation
 import zlib
 
 /// A zlib stream made a piece at a time, the way `/FlateDecode` wants it:
-/// the two header bytes, the deflate blocks of the system encoder, the
-/// Adler-32 of the input — what `PDFWriter.flate` makes in one go.
+/// the two header bytes, the deflate blocks, the Adler-32 of the input —
+/// what `PDFWriter.flate` makes in one go, from the same zlib at the same
+/// level.
 ///
 /// For operators written as they come (`InkStream`): a page written full is
 /// megabytes of them, and pages are written side by side, so holding each
@@ -18,8 +18,8 @@ import zlib
 ///
 /// Not `Sendable`: one writer feeds one stream.
 final class StreamingFlate {
-    /// The compression stream.
-    private let stream = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
+    /// The zlib stream.
+    private let stream = UnsafeMutablePointer<z_stream>.allocate(capacity: 1)
     /// Whether the encoder was set up, so that it is torn down.
     private let initialized: Bool
     /// Set up, and not failed since.
@@ -28,12 +28,12 @@ final class StreamingFlate {
     /// buffer a page left a trail of freed blocks of every size behind it,
     /// and with a page on every core those stayed with the process.
     private var pieces: [Data] = []
-    /// The piece being filled, which starts with the zlib header.
-    private var piece = Data([0x78, 0x9C])
+    /// The piece being filled.
+    private var piece = Data()
     /// The size at which a piece is closed.
     private static let pieceSize = 1 << 16
-    /// The running Adler-32 checksum of the input.
-    private var checksum = adler32(0, nil, 0)
+    /// The most input handed to zlib in one call: its counts are 32 bits.
+    private static let inputLimit = 1 << 30
     /// The scratch buffer the encoder writes into.
     private var buffer = [UInt8](repeating: 0, count: 64 * 1024)
     /// Whether the stream has been closed.
@@ -41,27 +41,34 @@ final class StreamingFlate {
 
     /// Creates an encoder with its stream set up.
     init() {
+        stream.initialize(to: z_stream())
         initialized =
-            compression_stream_init(stream, COMPRESSION_STREAM_ENCODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK
+            deflateInit_(stream, PDFWriter.flateLevel, zlibVersion(), Int32(MemoryLayout<z_stream>.size)) == Z_OK
         ready = initialized
     }
 
     deinit {
-        if initialized { compression_stream_destroy(stream) }
+        if initialized { deflateEnd(stream) }
 
+        stream.deinitialize(count: 1)
         stream.deallocate()
     }
 
     /// `bytes` added to the stream.
     func append(_ bytes: UnsafeRawBufferPointer) {
-        guard ready, !finished, !bytes.isEmpty, let base = bytes.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+        guard ready, !finished, !bytes.isEmpty, let base = bytes.baseAddress?.assumingMemoryBound(to: Bytef.self) else {
             return
         }
 
-        checksum = adler32(checksum, base, uInt(bytes.count))
-        stream.pointee.src_ptr = base
-        stream.pointee.src_size = bytes.count
-        run(finalizing: false)
+        var offset = 0
+
+        while ready, offset < bytes.count {
+            let count = min(Self.inputLimit, bytes.count - offset)
+            stream.pointee.next_in = UnsafeMutablePointer(mutating: base + offset)
+            stream.pointee.avail_in = uInt(count)
+            run(finalizing: false)
+            offset += count
+        }
     }
 
     /// The finished stream in pieces, or `nil` where the encoder failed.
@@ -70,13 +77,12 @@ final class StreamingFlate {
         guard ready, !finished else { return nil }
 
         finished = true
-        stream.pointee.src_size = 0
+        stream.pointee.next_in = nil
+        stream.pointee.avail_in = 0
         run(finalizing: true)
 
         guard ready else { return nil }
 
-        piece.append(contentsOf: [UInt8(checksum >> 24 & 0xFF), UInt8(checksum >> 16 & 0xFF)])
-        piece.append(contentsOf: [UInt8(checksum >> 8 & 0xFF), UInt8(checksum & 0xFF)])
         return pieces + [piece]
     }
 
@@ -87,19 +93,22 @@ final class StreamingFlate {
         return flate.finish()
     }
 
-    /// The input handed in so far deflated into `output`; failure leaves the
-    /// stream not `ready`.
+    /// The input handed in so far deflated into `pieces`, and the stream
+    /// ended when `finalizing`; failure leaves the stream not `ready`.
     private func run(finalizing: Bool) {
-        let flags = finalizing ? Int32(bitPattern: COMPRESSION_STREAM_FINALIZE.rawValue) : 0
+        let flush = finalizing ? Z_FINISH : Z_NO_FLUSH
         buffer.withUnsafeMutableBufferPointer { out in
 
-            guard let destination = out.baseAddress else { return }
+            guard let destination = out.baseAddress else {
+                ready = false
+                return
+            }
 
             while true {
-                stream.pointee.dst_ptr = destination
-                stream.pointee.dst_size = out.count
-                let status = compression_stream_process(stream, flags)
-                let produced = out.count - stream.pointee.dst_size
+                stream.pointee.next_out = destination
+                stream.pointee.avail_out = uInt(out.count)
+                let status = zlib.deflate(stream, flush)
+                let produced = out.count - Int(stream.pointee.avail_out)
 
                 if produced > 0 {
                     if piece.count + produced > Self.pieceSize, !piece.isEmpty {
@@ -110,16 +119,19 @@ final class StreamingFlate {
                     piece.append(destination, count: produced)
                 }
 
-                guard status != COMPRESSION_STATUS_ERROR else {
+                if finalizing, status == Z_STREAM_END { return }
+
+                // `Z_BUF_ERROR` is zlib saying it could make no progress: with
+                // no flush asked for, everything handed in has been taken;
+                // while finishing, it is a stream that will not end.
+                if !finalizing, status == Z_BUF_ERROR { return }
+
+                guard status == Z_OK else {
                     ready = false
                     return
                 }
 
-                if finalizing {
-                    if status == COMPRESSION_STATUS_END { return }
-                } else if stream.pointee.src_size == 0, stream.pointee.dst_size > 0 {
-                    return
-                }
+                if !finalizing, stream.pointee.avail_out > 0 { return }
             }
         }
     }

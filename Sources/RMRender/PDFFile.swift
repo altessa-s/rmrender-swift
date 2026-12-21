@@ -545,62 +545,14 @@ public struct PDFFile: Sendable {
             throw PDFReadError.malformed("invalid xref stream")
         }
 
-        let widths = fields.compactMap(\.integerValue)
-
-        guard widths.count == 3, widths.allSatisfy({ (0...8).contains($0) }), widths.reduce(0, +) > 0 else {
-            throw PDFReadError.malformed("xref field widths")
-        }
-
-        let rowWidth = widths.reduce(0, +)
-        // A predictor works on rows, and the rows of this stream are the
-        // entries: a `/Columns` of anything else is a stream that does not
-        // decode to the table it claims to be.
-        var parameters = dictionary["DecodeParms"]
-
-        if case .array(let values) = parameters, values.count == 1 { parameters = values[0] }
-
-        if case .dictionary(let options) = parameters, (options["Predictor"]?.integerValue ?? 1) > 1 {
-            guard options["Columns"]?.integerValue == rowWidth, (options["Colors"]?.integerValue ?? 1) == 1 else {
-                throw PDFReadError.malformed("xref predictor columns")
-            }
-        }
-
-        var indices = [0, size]
-
-        if let index = dictionary["Index"] {
-            guard case .array(let values) = index else { throw PDFReadError.malformed("xref Index") }
-
-            indices = values.compactMap(\.integerValue)
-
-            guard indices.count == values.count else { throw PDFReadError.malformed("xref Index values") }
-        }
-
-        guard indices.count.isMultiple(of: 2), !indices.isEmpty else {
-            throw PDFReadError.malformed("xref Index pairs")
-        }
-
-        let data = [UInt8](try state.decode(dictionary, raw))
-        var cursor = 0
+        let widths = try xrefWidths(fields, dictionary: dictionary)
+        let indices = try xrefIndices(dictionary, size: size)
+        var rows = XRefRows(data: [UInt8](try state.decode(dictionary, raw)))
         var offsets: [Int: Int] = [:]
         var generations: [Int: Int] = [:]
         var compressed: [Int: (stream: Int, index: Int)] = [:]
         var numbers: Set<Int> = []
-        func field(_ width: Int, default fallback: Int = 0) throws -> Int {
-            if width == 0 { return fallback }
-
-            guard width <= data.count - cursor else { throw PDFReadError.malformed("short xref stream") }
-
-            var value: UInt64 = 0
-
-            for _ in 0..<width {
-                value = (value << 8) | UInt64(data[cursor])
-                cursor += 1
-            }
-
-            guard value <= Int.max else { throw PDFReadError.malformed("xref field overflow") }
-
-            return Int(value)
-        }
+        let rowWidth = widths.reduce(0, +)
 
         for i in stride(from: 0, to: indices.count, by: 2) {
             let first = indices[i]
@@ -608,7 +560,7 @@ public struct PDFFile: Sendable {
 
             guard first >= 0, count >= 0, first <= size, count <= size - first,
                 count <= rowBudget - numbers.count,
-                count <= (data.count - cursor) / rowWidth
+                count <= rows.remaining / rowWidth
             else {
                 throw PDFReadError.malformed("xref range")
             }
@@ -616,9 +568,9 @@ public struct PDFFile: Sendable {
             for id in first..<(first + count) {
                 guard numbers.insert(id).inserted else { throw PDFReadError.malformed("duplicate xref entry") }
 
-                let kind = try field(widths[0], default: 1)
-                let value = try field(widths[1])
-                let extra = try field(widths[2])
+                let kind = try rows.field(widths[0], default: 1)
+                let value = try rows.field(widths[1])
+                let extra = try rows.field(widths[2])
 
                 switch kind {
                 case 0: guard extra <= 65535 else { throw PDFReadError.malformed("xref free generation") }
@@ -639,12 +591,94 @@ public struct PDFFile: Sendable {
             }
         }
 
-        guard cursor == data.count else { throw PDFReadError.malformed("xref trailing data") }
+        guard rows.remaining == 0 else { throw PDFReadError.malformed("xref trailing data") }
 
         return Section(
             numbers: numbers, generations: generations, offsets: offsets, trailer: dictionary,
             compressed: compressed, rows: numbers.count
         )
+    }
+
+    /// The three field widths a cross-reference stream's `/W` gives, each
+    /// of 0 to 8 bytes and not all of them 0, checked against a predictor's
+    /// `/Columns`.
+    private static func xrefWidths(_ fields: [PDFObject], dictionary: [String: PDFObject]) throws -> [Int] {
+        let widths = fields.compactMap(\.integerValue)
+
+        guard widths.count == 3, widths.allSatisfy({ (0...8).contains($0) }), widths.reduce(0, +) > 0 else {
+            throw PDFReadError.malformed("xref field widths")
+        }
+
+        let rowWidth = widths.reduce(0, +)
+        // A predictor works on rows, and the rows of this stream are the
+        // entries: a `/Columns` of anything else is a stream that does not
+        // decode to the table it claims to be.
+        var parameters = dictionary["DecodeParms"]
+
+        if case .array(let values) = parameters, values.count == 1 { parameters = values[0] }
+
+        if case .dictionary(let options) = parameters, (options["Predictor"]?.integerValue ?? 1) > 1 {
+            guard options["Columns"]?.integerValue == rowWidth, (options["Colors"]?.integerValue ?? 1) == 1 else {
+                throw PDFReadError.malformed("xref predictor columns")
+            }
+        }
+
+        return widths
+    }
+
+    /// The `/Index` of a cross-reference stream as pairs of first number and
+    /// count, flattened; the whole of `/Size` from 0 where it gives none.
+    private static func xrefIndices(_ dictionary: [String: PDFObject], size: Int) throws -> [Int] {
+        var indices = [0, size]
+
+        if let index = dictionary["Index"] {
+            guard case .array(let values) = index else { throw PDFReadError.malformed("xref Index") }
+
+            indices = values.compactMap(\.integerValue)
+
+            guard indices.count == values.count else { throw PDFReadError.malformed("xref Index values") }
+        }
+
+        guard indices.count.isMultiple(of: 2), !indices.isEmpty else {
+            throw PDFReadError.malformed("xref Index pairs")
+        }
+
+        return indices
+    }
+
+    /// The decoded rows of a cross-reference stream, read a field at a time.
+    private struct XRefRows {
+        /// The decoded stream.
+        let data: [UInt8]
+        /// Where the next field starts.
+        private var cursor = 0
+
+        /// Rows over `data`, from its start.
+        init(data: [UInt8]) {
+            self.data = data
+        }
+
+        /// The bytes not yet read.
+        var remaining: Int { data.count - cursor }
+
+        /// The next field of `width` bytes, big-endian; `fallback` for a
+        /// field of width 0, which the stream leaves out.
+        mutating func field(_ width: Int, default fallback: Int = 0) throws -> Int {
+            if width == 0 { return fallback }
+
+            guard width <= data.count - cursor else { throw PDFReadError.malformed("short xref stream") }
+
+            var value: UInt64 = 0
+
+            for _ in 0..<width {
+                value = (value << 8) | UInt64(data[cursor])
+                cursor += 1
+            }
+
+            guard value <= Int.max else { throw PDFReadError.malformed("xref field overflow") }
+
+            return Int(value)
+        }
     }
 
     /// The object with this number, parsed.
