@@ -60,13 +60,21 @@ public enum RMRenderLog {
     /// Name the sink for this process. Once, at its start, from the composition
     /// root; a later call replaces the earlier one.
     public static func install(_ sink: @escaping Sink) {
-        installed.withLock { $0 = sink }
+        replace(with: sink)
     }
 
     /// Go back to silence. For a test that installed a sink and must not leave
     /// it behind for the next one.
     public static func silence() {
-        installed.withLock { $0 = nil }
+        replace(with: nil)
+    }
+
+    /// Swaps the installed sink and releases the previous one.
+    private static func replace(with sink: Sink?) {
+        // Releasing a closure can run host deinitializers that call the logger.
+        var retired = sink
+        installed.withLock { swap(&$0, &retired) }
+        withExtendedLifetime(retired) {}
     }
 
     // MARK: - What the renderer calls
