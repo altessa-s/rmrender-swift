@@ -16,15 +16,16 @@
 // unless the host installs another source (`TemplateStore`).
 import PackageDescription
 
+/// The package manifest.
 let package = Package(
     name: "RMRender",
     platforms: [.macOS(.v15), .iOS(.v18)],
     products: [
-        .library(name: "RMRender", targets: ["RMRender"]),
+        .library(name: "RMRender", targets: ["RMRender"])
     ],
     dependencies: [
-        .package(url: "https://github.com/altessa-s/rmlines-swift.git", from: "1.0.3"),
-        .package(url: "https://github.com/altessa-s/rmmarks-swift.git", from: "1.0.1"),
+        .package(url: "https://github.com/altessa-s/rmlines-swift.git", from: "1.0.4"),
+        .package(url: "https://github.com/altessa-s/rmmarks-swift.git", from: "1.0.2"),
     ],
     targets: [
         .target(

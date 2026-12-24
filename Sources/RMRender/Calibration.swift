@@ -39,7 +39,9 @@ public enum Calibration {
     /// ink.
     static func stampFamily(pressure: Double) -> GrainTextures.Family {
         if pressure < 0.6 { return .light }
+
         if pressure < 0.85 { return .base }
+
         return .hard
     }
 
@@ -108,16 +110,19 @@ public enum Calibration {
         (0.34, 0.68), (0.41, 0.90), (0.47, 1.00), (1.00, 1.00),
     ]
 
+    /// Ink density against pen pressure, as `(pressure, density)` points for a brush stroke.
     static let brushDensityByPressure: [(pressure: Double, density: Double)] = [
         (0.00, 0.00), (0.19, 0.00), (0.22, 0.33), (0.28, 0.39),
         (0.34, 0.60), (0.41, 0.78), (0.47, 0.92), (0.53, 1.00),
         (1.00, 1.00),
     ]
 
+    /// The share of a brush's full width drawn at `pressure`.
     static func brushWidthShare(pressure: Double) -> Double {
         interpolate(brushWidthByPressure.map { ($0.pressure, $0.share) }, at: pressure)
     }
 
+    /// The share of a brush's full ink density drawn at `pressure`.
     static func brushDensity(pressure: Double) -> Double {
         interpolate(brushDensityByPressure.map { ($0.pressure, $0.density) }, at: pressure)
     }
@@ -131,13 +136,17 @@ public enum Calibration {
     /// flat past either end.
     private static func interpolate(_ table: [(Double, Double)], at x: Double) -> Double {
         guard let first = table.first, let last = table.last else { return 1 }
+
         if x <= first.0 { return first.1 }
+
         if x >= last.0 { return last.1 }
+
         for (below, above) in zip(table, table.dropFirst()) where x < above.0 {
             let span = above.0 - below.0
             let share = span > 0 ? (x - below.0) / span : 0
             return below.1 + (above.1 - below.1) * share
         }
+
         return last.1
     }
 
@@ -163,6 +172,7 @@ public enum Calibration {
     /// thickness, both as shares of the size. Fitted by eye against the
     /// export, shares for the same reason as the tick above.
     static let strikeHeight = 0.3
+    /// The thickness of the strike-through, as a share of the size.
     static let strikeWeight = 0.065
 
     // MARK: - Template background
@@ -171,6 +181,7 @@ public enum Calibration {
     /// does not set `strokeColor` or `strokeWidth` itself, which in practice
     /// means most of a background; both match exported PDFs.
     public static let templateStroke = (red: 0.752941, green: 0.752941, blue: 0.752941)
+    /// The width of a template line that sets none.
     static let templateStrokeWidth = 0.5
 
     // MARK: - Face widths
@@ -381,12 +392,14 @@ public enum Calibration {
         "r": -0.0317, "o": -0.0271, " ": -0.0245,
     ]
 
+    /// Advance corrections for sans italic glyphs, as a share of the size.
     static let sansItalicGlyphShare: [Character: Double] = [
         "c": 0.0674, "g": -0.0534, "r": -0.0511, "s": 0.0495, "m": -0.0419,
         " ": -0.0324, "e": 0.0323, "o": -0.0220, "i": -0.0171,
         "u": -0.0167, "n": -0.0162, "h": -0.0158, "t": 0.0130,
     ]
 
+    /// Advance corrections for serif bold glyphs, as a share of the size.
     static let serifBoldGlyphShare: [Character: Double] = [
         "s": 0.0703, "r": -0.0638, "e": 0.0596, "a": 0.0563, "f": -0.0509,
         "i": -0.0472, "t": -0.0458, "c": 0.0435, "o": 0.0412, " ": -0.0410,
@@ -394,6 +407,7 @@ public enum Calibration {
         "m": 0.0144, "n": -0.0129,
     ]
 
+    /// Advance corrections for serif italic glyphs, as a share of the size.
     static let serifItalicGlyphShare: [Character: Double] = [
         "»": -0.3413, "K": -0.1838, "T": -0.1778, "æ": 0.1750,
         "V": -0.1654, "L": -0.1312, "Z": -0.1290, "o": 0.1022,
@@ -431,6 +445,7 @@ public enum Calibration {
     /// borrowing from a neighbour, whose correction would be wrong for it.
     static func fontStretch(forTabletFace face: String, size: Double) -> Double {
         guard let measured = fontStretch[face] else { return 1 }
+
         return nearest(in: measured, to: size) ?? 1
     }
 
@@ -450,12 +465,12 @@ public enum Calibration {
 
 // MARK: - List markers
 
-public extension Calibration {
+extension Calibration {
     /// The glyph a list item is marked with at each nesting level:
     /// filled, hollow, then a dash. Glyphs of the main face rather than drawn
     /// shapes, so they grow with the size like any letter; the shape follows
     /// the level, not the style value.
-    static func listBullet(level: Int) -> String {
+    public static func listBullet(level: Int) -> String {
         switch level {
         case 1: "\u{2022}"
         case 2: "\u{25E6}"
@@ -480,7 +495,7 @@ public extension Calibration {
 // Which tool draws how is not chosen either: both properties match an
 // exported PDF of a page drawn with all nine tools.
 
-public extension PenTool {
+extension PenTool {
     /// A path eraser cuts earlier ink. The area tool records a selection already applied by the tablet.
     internal var cutsEarlierInk: Bool { isEraser && self != .eraserArea }
 
@@ -491,7 +506,7 @@ public extension PenTool {
     /// `Normal` at full opacity for the pens, `Darken` at full opacity, and
     /// `Darken` at a quarter. Two of the tools on the page it was taken from
     /// are translucent, so the two darkening states belong to them.
-    var blend: StrokeBlend {
+    public var blend: StrokeBlend {
         switch self {
         case .highlighter1, .highlighter2: .darken
         case .shader: .darkenFaint
@@ -505,7 +520,7 @@ public extension PenTool {
     /// Two tools of nine, and a width that stands still is not what decides
     /// it: the mechanical pencil's width is just as constant and the export
     /// fills it all the same.
-    var isStroked: Bool {
+    public var isStroked: Bool {
         switch self {
         case .fineliner1, .fineliner2, .highlighter1, .highlighter2: true
         default: false
@@ -521,7 +536,7 @@ public extension PenTool {
     /// pencil lay noise keyed to the place on the page (their bands match in
     /// exported PDFs), and the ballpoints lay grains of their own
     /// (`StrokeScratch`, `StrokeStreak`). The marker's band comes out solid.
-    var grain: StrokeGrain {
+    public var grain: StrokeGrain {
         switch self {
         case .pencil1: .stamp
         case .pencil2, .mechanicalPencil2: .noise
@@ -578,15 +593,18 @@ public enum TypeMetrics {
     /// the split of the line height into ascent and descent matches exported
     /// PDFs.
     static func ascent(of format: ParagraphFormat?, text: String) -> Double {
-        let size: Double = switch format?.style {
-        case .heading: 64
-        case .subheading: format?.hasFurtherFields == true ? 46 : 36
-        default: 32
-        }
+        let size: Double =
+            switch format?.style {
+            case .heading: 64
+            case .subheading: format?.hasFurtherFields == true ? 46 : 36
+            default: 32
+            }
+
         let base = 0.925 * size
         let latin = lineHeight(of: format, text: "")
         let full = lineHeight(of: format, text: text)
         let delta = full - latin
+
         guard delta > 0 else { return base }
 
         // Boosts read off an export are exact numbers; pairs without one take
@@ -594,58 +612,70 @@ public enum TypeMetrics {
         // same script).
         let script = dominantScript(of: text)
         let emphasised = format?.hasFurtherFields == true
-        let boost: Double? = switch (format?.style, script) {
-        case (.heading, .noto): 9.22
-        case (.heading, .cjk): 15.05
-        case (.heading, .arabic): 28.74
-        case (.heading, .thai): 20.80
-        case (.subheading, .noto) where emphasised: 6.62
-        case (.subheading, .cjk) where emphasised: 10.81
-        case (.subheading, .arabic) where emphasised: 20.66
-        case (.subheading, .thai) where emphasised: 14.95
-        case (.subheading, .cjk): 8.45
-        case (.subheading, .thai): 11.70
-        case (nil, .noto), (.basic, .noto), (.plain, .noto): 4.61
-        // Read off `Fixture 10`, where every paragraph is one line and the
-        // steps in and out of the Arabic block are pure transitions:
-        // Cyrillic → Arabic 85.30 and Arabic → Devanagari 89.80 split the
-        // 75.55 box as 43.96 above the baseline and 31.59 below, and both
-        // steps come back exactly.
-        case (nil, .arabic), (.basic, .arabic), (.plain, .arabic): 14.36
-        default: nil
-        }
-        let share: Double = switch script {
-        case .arabic: 0.48
-        case .cjk: 0.875
-        default: 0.768
-        }
+        let boost: Double? =
+            switch (format?.style, script) {
+            case (.heading, .noto): 9.22
+            case (.heading, .cjk): 15.05
+            case (.heading, .arabic): 28.74
+            case (.heading, .thai): 20.80
+            case (.subheading, .noto) where emphasised: 6.62
+            case (.subheading, .cjk) where emphasised: 10.81
+            case (.subheading, .arabic) where emphasised: 20.66
+            case (.subheading, .thai) where emphasised: 14.95
+            case (.subheading, .cjk): 8.45
+            case (.subheading, .thai): 11.70
+            case (nil, .noto), (.basic, .noto), (.plain, .noto): 4.61
+            // Read off `Fixture 10`, where every paragraph is one line and the
+            // steps in and out of the Arabic block are pure transitions:
+            // Cyrillic → Arabic 85.30 and Arabic → Devanagari 89.80 split the
+            // 75.55 box as 43.96 above the baseline and 31.59 below, and both
+            // steps come back exactly.
+            case (nil, .arabic), (.basic, .arabic), (.plain, .arabic): 14.36
+            default: nil
+            }
+
+        let share: Double =
+            switch script {
+            case .arabic: 0.48
+            case .cjk: 0.875
+            default: 0.768
+            }
+
         return base + (boost ?? share * delta)
     }
 
+    /// The descent of a line: its height less its ascent.
     static func descent(of format: ParagraphFormat?, text: String) -> Double {
         lineHeight(of: format, text: text) - ascent(of: format, text: text)
     }
 
+    /// The scripts that can set a line's height.
     private enum DominantScript { case latin, noto, cjk, thai, arabic }
 
     /// The script that decided the line's height — same priority as in the
     /// height tables: the tallest box wins.
     private static func dominantScript(of text: String) -> DominantScript {
         var found = DominantScript.latin
+
         for scalar in text.unicodeScalars {
             let point = Int(scalar.value)
+
             if ScriptClass.isArabic(point) {
                 return .arabic
             }
+
             if ScriptClass.isThai(point) {
                 found = .thai
             } else if found != .thai, ScriptClass.isCJK(point) {
                 found = .cjk
             } else if found == .latin,
-                      ScriptClass.isHebrew(point) || ScriptClass.isTall(point) {
+
+                ScriptClass.isHebrew(point) || ScriptClass.isTall(point)
+            {
                 found = .noto
             }
         }
+
         return found
     }
 
@@ -698,8 +728,10 @@ public enum TypeMetrics {
         hebrew: Double? = nil
     ) -> Double {
         var height = latin
+
         for scalar in text.unicodeScalars {
             let point = Int(scalar.value)
+
             if ScriptClass.isArabic(point) {
                 height = max(height, arabic)
             } else if ScriptClass.isThai(point) {
@@ -712,6 +744,7 @@ public enum TypeMetrics {
                 height = max(height, noto)
             }
         }
+
         return height
     }
 
@@ -719,8 +752,10 @@ public enum TypeMetrics {
     /// a line the box of the tallest face on it, and the faces differ.
     static func bodyLineHeight(of line: some StringProtocol) -> Double {
         var height = wrapStep
+
         for scalar in line.unicodeScalars {
             let point = Int(scalar.value)
+
             if ScriptClass.isArabic(point) {
                 // The same box as Cyrillic — the Arabic face is taller only
                 // in how the box splits around the baseline (`ascent`).
@@ -734,12 +769,15 @@ public enum TypeMetrics {
             } else if ScriptClass.isCJK(point) {
                 height = max(height, 54.55)
             } else if ScriptClass.isTall(point)
+
                 // Hebrew steps the Cyrillic way in the body, although in the
                 // subheading it sits one unit below Cyrillic.
-                || ScriptClass.isHebrew(point) {
+                || ScriptClass.isHebrew(point)
+            {
                 height = max(height, 51.55)
             }
         }
+
         return height
     }
 
@@ -779,6 +817,7 @@ public enum TypeMetrics {
     static let bulletGap = 28.0
     /// The same for a checkbox, which is drawn; the box is square.
     static let checkboxGap = 41.33
+    /// The side of a drawn checkbox.
     static let checkboxSide = 26.67
     /// How far the box dips below the baseline of its own line: kept wholly
     /// above it, the box reads as lifted off the line.
@@ -836,7 +875,7 @@ public enum TypeMetrics {
 // same index paints differently depending on the tool. They are
 // kept separate so each describes how its particular marks blend.
 
-public extension PenColor {
+extension PenColor {
     /// The sRGB components. Returned as numbers rather than a `CGColor`: a
     /// domain type has to stay `Sendable`.
     ///
@@ -848,7 +887,7 @@ public extension PenColor {
     /// `green` (4) and `yellow` (3) are the *highlighter's* indexes: the pen
     /// never shows them, and their values here remain picks not read off any
     /// export, kept for the day a file carries them on an opaque tool.
-    var rgb: (red: Double, green: Double, blue: Double) {
+    public var rgb: (red: Double, green: Double, blue: Double) {
         switch self {
         case .gray: (144.0 / 255, 144.0 / 255, 144.0 / 255)
         case .grayOverlap: (0.5, 0.5, 0.5)

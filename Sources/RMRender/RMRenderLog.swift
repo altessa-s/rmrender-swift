@@ -35,7 +35,9 @@ public enum RMRenderLog {
     /// was asked for and could not honour.
     @frozen
     public enum Channel: Sendable {
+        /// The drawing of a page.
         case page
+        /// A template or font the renderer was asked for and could not honour.
         case template
     }
 
@@ -44,7 +46,9 @@ public enum RMRenderLog {
     /// about and carried on (`debug`).
     @frozen
     public enum Level: Sendable {
+        /// The renderer took a path worth knowing about and carried on.
         case debug
+        /// Something is missing from the picture.
         case error
     }
 
@@ -56,25 +60,36 @@ public enum RMRenderLog {
     /// Name the sink for this process. Once, at its start, from the composition
     /// root; a later call replaces the earlier one.
     public static func install(_ sink: @escaping Sink) {
-        installed.withLock { $0 = sink }
+        replace(with: sink)
     }
 
     /// Go back to silence. For a test that installed a sink and must not leave
     /// it behind for the next one.
     public static func silence() {
-        installed.withLock { $0 = nil }
+        replace(with: nil)
+    }
+
+    /// Swaps the installed sink and releases the previous one.
+    private static func replace(with sink: Sink?) {
+        // Releasing a closure can run host deinitializers that call the logger.
+        var retired = sink
+        installed.withLock { swap(&$0, &retired) }
+        withExtendedLifetime(retired) {}
     }
 
     // MARK: - What the renderer calls
 
+    /// Logs an error in drawing a page.
     static func pageError(_ message: @autoclosure () -> String) {
         write(.page, .error, message)
     }
 
+    /// Logs a debug line about drawing a page.
     static func pageDebug(_ message: @autoclosure () -> String) {
         write(.page, .debug, message)
     }
 
+    /// Logs an error about a template or font.
     static func templateError(_ message: @autoclosure () -> String) {
         write(.template, .error, message)
     }
@@ -84,8 +99,10 @@ public enum RMRenderLog {
     /// what makes a line on a per-page path free.
     private static func write(_ channel: Channel, _ level: Level, _ message: () -> String) {
         guard let sink = installed.withLock({ $0 }) else { return }
+
         sink(channel, level, message())
     }
 
+    /// The sink the host installed, or `nil` for silence.
     private static let installed = Mutex<Sink?>(nil)
 }

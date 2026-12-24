@@ -4,22 +4,25 @@
 
 import CoreGraphics
 import Foundation
-import RMMarks
 import RMLines
+import RMMarks
 
 /// Assembling a notebook into a PDF: download the pages, parse them, draw
 /// them.
 public struct NotebookRenderer: Sendable {
+    /// Where the pages' bytes come from.
     private let blobs: any PageBlobs
     /// Where a PDF export keeps the bytes of its pages between measuring
     /// and drawing them (`PageSpool`); `nil` for none, which fetches every
     /// page again to draw it — for tests of the drawing without the bytes.
     private let spooling: PageSpool.Configuration?
 
+    /// Creates a renderer that fetches pages from `blobs`.
     public init(blobs: any PageBlobs) {
         self.init(blobs: blobs, spooling: .standard)
     }
 
+    /// Creates a renderer with an explicit spooling setup, for tests.
     init(blobs: any PageBlobs, spooling: PageSpool.Configuration?) {
         self.blobs = blobs
         self.spooling = spooling
@@ -121,9 +124,11 @@ public struct NotebookRenderer: Sendable {
             onUnreadable: onUnreadable
         )
         let drawn = try await RenderWork.detachedWaiting { [self] in
+
             guard let buffer = CFDataCreateMutable(nil, 0) else {
                 throw RenderError.pdfContextUnavailable
             }
+
             let unfetched = try await draw(
                 work, documentID: documentID, paper: paper, author: author, unfetchedPages: unfetchedPages,
                 into: PDFSink(data: buffer)
@@ -265,20 +270,24 @@ public struct NotebookRenderer: Sendable {
         unfetchedPages: UnfetchedPagePolicy = .placeholder
     ) async throws -> [CGImage] {
         let wanted = window.map { $0.clamped(to: 0..<parsed.pages.count) } ?? 0..<parsed.pages.count
+
         if unfetchedPages == .strict, let first = wanted.first(where: parsed.unfetched.contains) {
             throw parsed.fetchError(at: first)
         }
+
         let images = PageRenderer.PageImages(decoded: parsed.images)
         let placeholders = unfetchedPages == .placeholder ? parsed.unfetched : []
         return try await RenderWork.detached {
             try wanted.map { index in
                 // Asked between pages, as the PDF's drawing asks it.
                 try Task.checkCancellation()
+
                 if placeholders.contains(index) {
                     return try PageRenderer.placeholderImage(
                         pageSize: parsed.pageSize, scale: scale, grayscale: grayscale
                     )
                 }
+
                 return try PageRenderer.image(
                     page: parsed.pages[index],
                     pageSize: parsed.pageSize,
@@ -310,6 +319,7 @@ public struct NotebookRenderer: Sendable {
         unfetchedPages: UnfetchedPagePolicy = .placeholder
     ) async throws -> [Int: CGImage] {
         guard !wanted.isEmpty else { return [:] }
+
         let work = try await parsed(documentID: documentID, index: index, unfetchedPages: unfetchedPages)
         return try await renderInkImages(work, scale: scale, pages: wanted)
     }
@@ -319,8 +329,10 @@ public struct NotebookRenderer: Sendable {
         _ parsed: ParsedNotebook, scale: CGFloat = 1, pages wanted: Set<Int>
     ) async throws -> [Int: CGImage] {
         guard !wanted.isEmpty else { return [:] }
+
         return try await RenderWork.detached {
             var images: [Int: CGImage] = [:]
+
             // `indices`, not `< count`: a negative number is as much a page
             // this notebook does not have as one past the end, and a
             // subscript below zero is a trap rather than a missing image.
@@ -331,6 +343,7 @@ public struct NotebookRenderer: Sendable {
                     images: PageRenderer.PageImages(decoded: parsed.images), inkOnly: true, grayscale: false
                 )
             }
+
             return images
         }
     }
@@ -342,20 +355,21 @@ public struct NotebookRenderer: Sendable {
     /// that names its paper names it on the first page it wrote, and one
     /// that does not would cost every page for nothing.
     public func pageGeometry(index: DocumentFiles, owner: String?) async -> PageGeometry {
-        let pageEntries = index.files.filter { $0.fileExtension == "rm" }
-        let content = try? await blobs.content(in: index, owner: owner)
-        let layout = layout(pageEntries, content: content)
+        let layout = await orderedLayout(index: index, owner: owner)
         var declared: CGSize?
+
         for page in layout.pages.lazy.filter({ $0.entry != nil }).prefix(3) {
             guard let entry = page.entry,
-                  let data = try? await blobs.data(hash: entry.hash, name: entry.name, owner: owner),
-                  let parsed = try? RMParser.parsePage(data)
+                let data = try? await blobs.data(hash: entry.hash, name: entry.name, owner: owner),
+                let parsed = try? RMParser.parsePage(data)
             else { continue }
+
             if let size = PageRenderer.plausibleCanvas(parsed.paperSize) {
                 declared = size
                 break
             }
         }
+
         return PageGeometry(
             pageSize: Self.canvas(declared: declared ?? layout.pageSize, isLandscape: layout.isLandscape),
             isLandscape: layout.isLandscape
@@ -486,21 +500,28 @@ public struct NotebookRenderer: Sendable {
     /// with `keep`'s share of each, and everything about the document the
     /// drawing has to know before its first page.
     private struct Walk<Kept: Sendable>: Sendable {
+        /// What `keep` took of each page, in the order the user sees them.
         let pages: [Kept]
         /// Where each of `pages` came from, in step with it.
         let sources: [PageSource]
+        /// The sheet size of the document.
         let pageSize: CGSize
         /// The attachments that decoded, as bytes and as the images the
         /// check made of them.
         let assets: [String: Data]
+        /// The attachments that decoded, as images.
         let images: [String: CGImage]
+        /// The positions of the pages that could not be read.
         let unreadable: Set<Int>
         /// Those of `unreadable` whose bytes did not arrive.
         let unfetched: Set<Int>
         /// What the fetch of each of `unfetched` failed with.
         let fetchFailures: [Int: any Error]
+        /// The identifier of each page, `nil` where it has none.
         let pageIDs: [String?]
+        /// How many pages the document lists before any cap.
         let documentPageCount: Int
+        /// How many pages the walk covers.
         let total: Int
         /// The bytes of the pages that parsed, kept for the drawing; `nil`
         /// where the walk kept none.
@@ -533,6 +554,7 @@ public struct NotebookRenderer: Sendable {
             return (RMPage(strokes: [], skippedBlocks: 1).with(templateName: template), true)
         case .file(let entry, let template):
             let data: Data
+
             do {
                 if let kept = spool?.data(at: position) {
                     data = kept
@@ -540,12 +562,16 @@ public struct NotebookRenderer: Sendable {
                     data = try await blobs.data(hash: entry.hash, name: entry.name, owner: documentID)
                 }
             } catch let error where !RenderWork.isCancellation(error) {
-                RMRenderLog.pageError("render: page \(position) did not arrive to be drawn: \(String(describing: error))")
+                RMRenderLog.pageError(
+                    "render: page \(position) did not arrive to be drawn: \(String(describing: error))")
+
                 if unfetchedPages == .strict {
                     throw PageFetchError(page: position, pageID: entry.fileBaseName, underlying: error)
                 }
+
                 return (RMPage(strokes: [], skippedBlocks: 1).with(templateName: template), true)
             }
+
             do {
                 return (try await parse(data).with(templateName: template), false)
             } catch let error as CancellationError {
@@ -583,7 +609,8 @@ public struct NotebookRenderer: Sendable {
         let images = PageRenderer.PageImages(decoded: work.images)
         let sources = work.sources
         var unfetched: Set<Int> = []
-        try await RenderWork.boundedConcurrentForEach(Array(sources.indices), limit: RenderWork.inkConcurrency) { [self] position in
+        let positions = Array(sources.indices)
+        try await RenderWork.boundedConcurrentForEach(positions, limit: RenderWork.inkConcurrency) { [self] position in
             let drawn = try await page(
                 sources[position], documentID: documentID, position: position, spool: work.spool,
                 unfetchedPages: unfetchedPages
@@ -597,7 +624,9 @@ public struct NotebookRenderer: Sendable {
             // piece of work, and stopping between two of them costs nothing
             // to reason about.
             try Task.checkCancellation()
+
             if drawn.unfetched { unfetched.insert(position) }
+
             if let prepared = drawn.prepared {
                 try output.draw(prepared, images: images)
             } else {
@@ -619,6 +648,7 @@ public struct NotebookRenderer: Sendable {
         to onUnfetched: @Sendable (_ pages: Int) -> Void
     ) {
         guard !unfetched.isEmpty else { return }
+
         RMRenderLog.pageError(
             """
             render: \(documentID) has \(unfetched.count) of \(work.sources.count) pages \
@@ -628,6 +658,10 @@ public struct NotebookRenderer: Sendable {
         onUnfetched(unfetched.count)
     }
 
+    // The jobs, the one bounded map that fetches and parses them, and the
+    // pass that puts the results back in page order share the job list and
+    // its ledgers; cut apart, each step would take all of them.
+    // swiftlint:disable function_body_length
     /// Everything up to the drawing, with `keep` deciding what of each
     /// parsed page is held: all of it for `parsed`, nothing for a render
     /// that parses again as it draws. What the walk itself needs of a page —
@@ -715,10 +749,12 @@ public struct NotebookRenderer: Sendable {
         // parse, only the ruling they were created with. Filled in before the
         // group starts so that the fan-out below is over real blobs alone.
         var blanks = 0
+
         for (position, page) in layout.pages.enumerated() where page.entry == nil {
             slots[position] = Measured(RMPage(strokes: [], skippedBlocks: 0).with(templateName: page.template), keep)
             blanks += 1
         }
+
         if blanks > 0 {
             RMRenderLog.pageDebug("render: \(blanks) pages have never been drawn on — blank sheets")
         }
@@ -764,6 +800,7 @@ public struct NotebookRenderer: Sendable {
                 // Under `.strict` it is the render's after all, and the
                 // first page to fail is the one named.
                 let data: Data
+
                 do {
                     data = try await blobs.data(
                         hash: job.entry.hash, name: job.entry.name, owner: documentID
@@ -772,12 +809,15 @@ public struct NotebookRenderer: Sendable {
                     RMRenderLog.pageError(
                         "render: page \(job.position) did not arrive: \(String(describing: error))"
                     )
+
                     if unfetchedPages == .strict {
                         throw PageFetchError(page: job.position, pageID: job.entry.fileBaseName, underlying: error)
                     }
+
                     let blank = RMPage(strokes: [], skippedBlocks: 1)
                     return (Measured(blank.with(templateName: job.template), keep), .unfetched(error))
                 }
+
                 // One unreadable page must not cancel the whole document:
                 // an empty one takes its place — but with a template, so
                 // that the loss does not look like a blank sheet.
@@ -819,11 +859,15 @@ public struct NotebookRenderer: Sendable {
         )
         var unfetched: Set<Int> = []
         var fetchFailures: [Int: any Error] = [:]
+
         for (job, result) in zip(jobs, parsed) {
             slots[job.position] = result.page
+
             guard let loss = result.loss else { continue }
+
             unreadPositions.insert(job.position)
             sources[job.position] = .unread(template: job.template)
+
             switch loss {
             case .unsupported(let version): oldVersions.append(version)
             case .unreadable: unreadable += 1
@@ -833,6 +877,7 @@ public struct NotebookRenderer: Sendable {
                 sources[job.position] = .unfetched(template: job.template)
             }
         }
+
         let pages = slots.compactMap { $0 }
 
         // Even a notebook where every page is of an older generation comes out
@@ -870,6 +915,7 @@ public struct NotebookRenderer: Sendable {
         // come through. Hence an error rather than a debug line — at debug it
         // is invisible by default, which is the same as not saying it.
         let skipped = pages.reduce(0) { $0 + $1.skippedBlocks }
+
         if skipped > 0 {
             RMRenderLog.pageError(
                 """
@@ -900,7 +946,9 @@ public struct NotebookRenderer: Sendable {
         let fetched = try await assets(Set(pages.lazy.flatMap(\.imageFiles)), index: index, owner: documentID)
         let images = PageAssets.decoded(fetched, channel: "render")
         let holes = PageAssets.holes(in: pages.map(\.imageFiles), available: Set(images.keys))
+
         if holes.pages > 0 { onMissingImages(holes.pages, holes.images) }
+
         return Walk(
             pages: pages.map(\.kept),
             sources: sources,
@@ -916,15 +964,21 @@ public struct NotebookRenderer: Sendable {
             spool: spool
         )
     }
+    // swiftlint:enable function_body_length
 
     /// What the walk keeps of a page — `keep`'s share — and what it needs of
     /// it itself, taken while the page is at hand.
     private struct Measured<Kept: Sendable>: Sendable {
+        /// `keep`'s share of the page.
         let kept: Kept
+        /// The page's own paper size, if it declares one.
         let paperSize: CGSize?
+        /// The attached image files the page shows.
         let imageFiles: [String]
+        /// How many blocks the parser skipped.
         let skippedBlocks: Int
 
+        /// Measures `page` and keeps what `keep` takes of it.
         init(_ page: RMPage, _ keep: (RMPage) -> Kept) {
             kept = keep(page)
             paperSize = page.paperSize
@@ -938,6 +992,7 @@ public struct NotebookRenderer: Sendable {
         /// The blob behind it, or `nil` for a page never drawn on: it is
         /// listed in `.content` and has no `.rm` until the first stroke.
         public let entry: DocumentFile?
+        /// The name of the page's template.
         public let template: String?
         /// For a document built on an imported PDF, which page of that file
         /// this one stands on, counting from zero; `nil` for a page added
@@ -960,11 +1015,9 @@ public struct NotebookRenderer: Sendable {
         maximumPages: Int? = nil,
         includesUnlistedPages: Bool = true
     ) async -> [OrderedPage] {
-        let pageEntries = index.files.filter { $0.fileExtension == "rm" }
-        let content = try? await blobs.content(in: index, owner: nil)
-        return layout(
-            pageEntries,
-            content: content,
+        return await orderedLayout(
+            index: index,
+            owner: nil,
             includesUnlistedPages: includesUnlistedPages,
             maximumPages: maximumPages
         ).pages.map {
@@ -1000,15 +1053,18 @@ public struct NotebookRenderer: Sendable {
     /// notebook page that has never been written on is listed in `.content`
     /// and has no `.rm` blob until the first stroke.
     struct Layout {
+        /// The pages in order, each with its blob, template and original page.
         let pages: [(entry: DocumentFile?, template: String?, redir: Int?)]
         /// The size `.content` declared, upright as it stands there. Turning
         /// it happens once, later, and only after the page's own size has had
         /// its say — see `renderPDF`.
         let pageSize: CGSize
+        /// Whether the document is landscape.
         let isLandscape: Bool
         /// How many pages the list held before `maximumPages` cut it.
         var documentPageCount: Int
 
+        /// Creates a layout whose page count before any cap is `pages.count`.
         init(
             pages: [(entry: DocumentFile?, template: String?, redir: Int?)],
             pageSize: CGSize,
@@ -1026,6 +1082,7 @@ public struct NotebookRenderer: Sendable {
         /// it. Below one is taken as one: a document is at least one sheet.
         func capped(at maximumPages: Int?) -> Layout {
             guard let maximumPages, pages.count > max(maximumPages, 1) else { return self }
+
             var cut = Layout(
                 pages: Array(pages.prefix(max(maximumPages, 1))),
                 pageSize: pageSize,
@@ -1034,6 +1091,27 @@ public struct NotebookRenderer: Sendable {
             cut.documentPageCount = documentPageCount
             return cut
         }
+    }
+
+    /// The layout of the document's page files, read with its `.content`
+    /// where that can be fetched and without it where it cannot: a missing or
+    /// unreadable `.content` lays the pages out in index order rather than
+    /// failing. For the callers that only report on the document; the render
+    /// itself fetches `.content` with `try` and fails with it.
+    private func orderedLayout(
+        index: DocumentFiles,
+        owner: String?,
+        includesUnlistedPages: Bool = true,
+        maximumPages: Int? = nil
+    ) async -> Layout {
+        let pageEntries = index.files.filter { $0.fileExtension == "rm" }
+        let content = try? await blobs.content(in: index, owner: owner)
+        return layout(
+            pageEntries,
+            content: content,
+            includesUnlistedPages: includesUnlistedPages,
+            maximumPages: maximumPages
+        )
     }
 
     /// `includesUnlistedPages` drops the page files a page list leaves out;
@@ -1050,6 +1128,7 @@ public struct NotebookRenderer: Sendable {
             .capped(at: maximumPages)
     }
 
+    /// The layout before `maximumPages` is applied.
     private func uncappedLayout(
         _ entries: [DocumentFile],
         data: Data?,
@@ -1077,6 +1156,7 @@ public struct NotebookRenderer: Sendable {
         }
 
         let content: PageOrder.Layout
+
         do {
             content = try PageOrder.layout(from: data)
         } catch {
@@ -1131,7 +1211,9 @@ public struct NotebookRenderer: Sendable {
     /// default it fell back to — is still upright.
     static func canvas(declared: CGSize?, isLandscape: Bool) -> CGSize {
         let size = declared ?? PageRenderer.defaultPageSize
+
         guard isLandscape, size.height > size.width else { return size }
+
         return CGSize(width: size.height, height: size.width)
     }
 
@@ -1159,6 +1241,7 @@ public struct NotebookRenderer: Sendable {
     ) -> [(entry: DocumentFile?, template: String?, redir: Int?)] {
         // Page records are named `<document>/<page>.rm`.
         var byPageID: [String: DocumentFile] = [:]
+
         for entry in entries {
             byPageID[entry.fileBaseName] = entry
         }
@@ -1166,8 +1249,10 @@ public struct NotebookRenderer: Sendable {
         let sorted = PageOrder.unique(pages).map {
             (entry: byPageID.removeValue(forKey: $0.id), template: $0.template, redir: $0.redir)
         }
+
         // An ordinary notebook lists every page. Only recovered files need filename ordering.
         guard includesUnlisted, !byPageID.isEmpty else { return sorted }
+
         let unlisted = entries.filter {
             let id = $0.fileBaseName
             return byPageID[id] != nil && !deleted.contains(id)
@@ -1180,7 +1265,8 @@ public struct NotebookRenderer: Sendable {
     /// of the index for the same page file are one page, not two.
     static func unique(_ entries: [DocumentFile]) -> [DocumentFile] {
         var seen: Set<String> = []
-        return entries
+        return
+            entries
             .sorted { $0.name < $1.name }
             .filter { seen.insert($0.fileBaseName).inserted }
     }
@@ -1193,7 +1279,9 @@ enum PageOrder {
     /// document built on an imported PDF — the page of that file this one
     /// stands on.
     struct Page: Sendable, Hashable {
+        /// The page's identifier.
         let id: String
+        /// The name of the page's template.
         let template: String?
         /// Which page of the imported PDF is behind this one, counting from
         /// zero. `nil` means there is none: the page was added on the tablet.
@@ -1212,6 +1300,7 @@ enum PageOrder {
 
     /// Everything the renderer needs out of `.content`.
     struct Layout: Sendable {
+        /// The pages that are alive, in order.
         let pages: [Page]
         /// Tombstones must survive parsing so index recovery cannot resurrect them.
         let deleted: Set<String>
@@ -1227,14 +1316,20 @@ enum PageOrder {
         let isLandscape: Bool
     }
 
+    /// The shape of the `.content` file, as far as the renderer reads it.
     struct Content: Decodable {
+        /// The `cPages` form of the page list.
         struct Pages: Decodable {
+            /// One record of the page list.
             struct Entry: Decodable {
                 /// Values in `.content` are wrapped in an object with a
                 /// timestamp: `{"timestamp": "2:1", "value": "P US Legal"}`.
                 struct Stamped: Decodable { let value: String? }
+                /// A timestamped number.
                 struct StampedNumber: Decodable { let value: Int? }
+                /// The page's identifier.
                 let id: String
+                /// The template name.
                 let template: Stamped?
                 /// Read through a form that cannot fail: a `redir` of the
                 /// wrong shape — a fraction, a string, a number past what an
@@ -1253,6 +1348,7 @@ enum PageOrder {
                 /// reordered pages drift to the tail.
                 let idx: Stamped?
             }
+            /// The page records.
             let pages: [Entry]?
         }
         /// A field the tablet writes plainly — `"orientation": "landscape"`,
@@ -1261,12 +1357,16 @@ enum PageOrder {
         /// because the cost of guessing wrong is not a missing field but a
         /// page turned the wrong way.
         struct Orientation: Decodable {
+            /// The orientation as written, `"portrait"` or `"landscape"`.
             let value: String?
 
+            /// A timestamped string.
             private struct Stamped: Decodable { let value: String? }
 
+            /// Reads a plain string or a timestamped one.
             init(from decoder: any Decoder) throws {
                 let container = try decoder.singleValueContainer()
+
                 if let plain = try? container.decode(String.self) {
                     value = plain
                 } else {
@@ -1279,11 +1379,13 @@ enum PageOrder {
         /// where what it wrote is not one. Never throws: one bad number
         /// costs its own page its original and nothing else.
         struct PageIndex: Decodable {
+            /// The page number, or `nil` where the file wrote none.
             let value: Int?
             /// Something other than `null` stood there — so a `nil` value
             /// is a number refused, not a number never given.
             let present: Bool
 
+            /// Reads a number without ever throwing.
             init(from decoder: any Decoder) throws {
                 let container = try? decoder.singleValueContainer()
                 present = container.map { !$0.decodeNil() } ?? true
@@ -1294,14 +1396,17 @@ enum PageOrder {
         /// `{"timestamp": "1:2", "value": 3}`, read as leniently as
         /// `PageIndex` and for the same reason.
         struct StampedIndex: Decodable {
+            /// The page number, or `nil` where the file wrote none.
             let value: Int?
             /// See `PageIndex.present`: a record that carries anything but
             /// `null` here claims an original page, and one whose claim does
             /// not read as a number fails to name it.
             let present: Bool
 
+            /// The one key a stamped value is read by.
             private enum CodingKeys: String, CodingKey { case value }
 
+            /// Reads a stamped number without ever throwing.
             init(from decoder: any Decoder) throws {
                 guard let container = try? decoder.container(keyedBy: CodingKeys.self) else {
                     // `"redir": 3`, `"redir": "x"` — something, in a shape
@@ -1310,13 +1415,17 @@ enum PageOrder {
                     present = true
                     return
                 }
+
                 let index = try? container.decodeIfPresent(PageIndex.self, forKey: .value)
                 value = index?.value
-                present = index?.present ?? (container.contains(.value) && (try? container.decodeNil(forKey: .value)) != true)
+                present =
+                    index?.present ?? (container.contains(.value) && (try? container.decodeNil(forKey: .value)) != true)
             }
         }
 
+        /// The page list in its `cPages` form.
         let cPages: Pages?
+        /// The page list in its flat form, as identifiers.
         let pages: [String]?
         /// `"portrait"` unless the user threw the document's own switch.
         let orientation: Orientation?
@@ -1328,9 +1437,11 @@ enum PageOrder {
         /// The page size. It sits next to the zoom settings, but it is the
         /// sheet all right: on a notebook from the tablet, 1404×1872.
         let customZoomPageWidth: Double?
+        /// The page height.
         let customZoomPageHeight: Double?
     }
 
+    /// Parses `data`, the `.content` file, into the pages in order, the size and the orientation.
     static func layout(from data: Data) throws -> Layout {
         let content = try JSONDecoder().decode(Content.self, from: data)
 
@@ -1360,29 +1471,32 @@ enum PageOrder {
                 return leftKey == rightKey ? left.offset < right.offset : leftKey < rightKey
             }
             return Layout(
-                pages: unique(ordered.map {
-                    page(
-                        id: $0.element.id,
-                        template: $0.element.template?.value,
-                        redir: $0.element.redir?.value,
-                        claimed: $0.element.redir?.present ?? false
-                    )
-                }),
+                pages: unique(
+                    ordered.map {
+                        page(
+                            id: $0.element.id,
+                            template: $0.element.template?.value,
+                            redir: $0.element.redir?.value,
+                            claimed: $0.element.redir?.present ?? false
+                        )
+                    }),
                 deleted: Set(pages.filter { $0.deleted?.value == 1 }.map(\.id)),
                 pageSize: pageSize,
                 isLandscape: isLandscape
             )
         }
+
         // The flat form: the order only, no templates, and the mapping to the
         // imported file as a flat array beside it. Matched by position before
         // the duplicates go, so a page named twice keeps the number of the
         // place it first stood in.
         let redirects = content.redirectionPageMap
         return Layout(
-            pages: unique((content.pages ?? []).enumerated().map { position, id in
-                let entry = redirects.flatMap { position < $0.count ? $0[position] : nil }
-                return page(id: id, template: nil, redir: entry?.value, claimed: entry?.present ?? false)
-            }),
+            pages: unique(
+                (content.pages ?? []).enumerated().map { position, id in
+                    let entry = redirects.flatMap { position < $0.count ? $0[position] : nil }
+                    return page(id: id, template: nil, redir: entry?.value, claimed: entry?.present ?? false)
+                }),
             deleted: [],
             pageSize: pageSize,
             isLandscape: isLandscape
@@ -1409,6 +1523,7 @@ enum PageOrder {
         guard let redir, redir >= 0 else {
             return Page(id: id, template: template, redir: nil, refusedRedir: claimed)
         }
+
         return Page(id: id, template: template, redir: redir)
     }
 
@@ -1422,13 +1537,17 @@ enum PageOrder {
     /// trap rather than an error.
     static func checked(_ pages: [Page], originalPages: Int) -> [Page] {
         pages.map { page in
+
             guard let redir = page.redir, redir >= 0, redir < originalPages else {
-                return page.redir == nil ? page : Page(id: page.id, template: page.template, redir: nil, refusedRedir: true)
+                return page.redir == nil
+                    ? page : Page(id: page.id, template: page.template, redir: nil, refusedRedir: true)
             }
+
             return page
         }
     }
 
+    /// The pages of `data`, the `.content` file, in order.
     static func pages(from data: Data) throws -> [Page] {
         try layout(from: data).pages
     }

@@ -5,8 +5,9 @@
 import CoreGraphics
 import Foundation
 import RMLines
-@testable import RMRender
 import Testing
+
+@testable import RMRender
 
 // The grain of the pencils: black spots with paper between, at the share of
 // ink the tablet's export shows for the pressure, and the same spots every
@@ -25,6 +26,7 @@ private func band(_ tool: PenTool, pressure: Float, y: Float = 200, from: Float 
     )
 }
 
+/// The sheet the grain tests draw on.
 private let sheet = CGSize(width: 800, height: 400)
 
 /// The page drawn at one pixel to a unit, as the red channel: 0 is black.
@@ -33,11 +35,13 @@ private func raster(_ strokes: [Stroke]) throws -> (width: Int, height: Int, red
     let image = try PageRenderer.image(page: page, pageSize: sheet, scale: 1)
     let data = try #require(image.dataProvider?.data as Data?)
     var red = [UInt8](repeating: 255, count: image.width * image.height)
+
     for row in 0..<image.height {
         for column in 0..<image.width {
             red[row * image.width + column] = data[row * image.bytesPerRow + column * 4]
         }
     }
+
     return (image.width, image.height, red)
 }
 
@@ -48,13 +52,17 @@ private func share(
     x: ClosedRange<Int>,
     y: ClosedRange<Int>
 ) -> Double {
-    var dark = 0, all = 0
+    var dark = 0
+    var all = 0
+
     for row in y {
         for column in x {
             all += 1
+
             if raster.red[row * raster.width + column] < 128 { dark += 1 }
         }
     }
+
     return Double(dark) / Double(all)
 }
 
@@ -64,6 +72,8 @@ private func share(
 /// edges.
 private let inside = (x: 130...670, y: 194...206)
 
+/// Checks the names pencil0 to pencil3, each plain, with "-light" and with "-hard", and expects
+/// `GrainTextures.ships` true for all twelve.
 @Test("The twelve pencil tiles travel with the package")
 func grainTilesShip() {
     for variant in 0..<4 {
@@ -73,9 +83,9 @@ func grainTilesShip() {
     }
 }
 
-// The export's own row at full pressure is all but solid, 0.98 of it ink; at
-// half, 0.46; at none, a scattering of single spots. The tolerance is the
-// noise of a hash over a band of eleven thousand units.
+/// The export's own row at full pressure is all but solid, 0.98 of it ink; at
+/// half, 0.46; at none, a scattering of single spots. The tolerance is the
+/// noise of a hash over a band of eleven thousand units.
 @Test("The second pencil is noise at the density the pressure sets")
 func noiseFollowsThePressure() throws {
     let full = try raster([band(.pencil2, pressure: 255)])
@@ -95,6 +105,8 @@ func noiseFollowsThePressure() throws {
     #expect(inside.y.contains { row in inside.x.contains { full.red[row * full.width + $0] == 0 } })
 }
 
+/// Renders the same band at pressure 128 with `pencil2` and with `mechanicalPencil2` and expects
+/// identical red channels.
 @Test("The mechanical pencil lays the same spots as the second pencil")
 func mechanicalPencilSharesTheNoise() throws {
     let pencil = try raster([band(.pencil2, pressure: 128)])
@@ -102,10 +114,10 @@ func mechanicalPencilSharesTheNoise() throws {
     #expect(pencil.red == mechanical.red)
 }
 
-// Half pressure is the `-light` family, whose tiles are about a seventh ink
-// and lie two to a unit — exported PDFs carry about 0.23 there; full
-// pressure is `-hard`, near seven tenths a tile and near nine tenths two of
-// them.
+/// Half pressure is the `-light` family, whose tiles are about a seventh ink
+/// and lie two to a unit — exported PDFs carry about 0.23 there; full
+/// pressure is `-hard`, near seven tenths a tile and near nine tenths two of
+/// them.
 @Test("The first pencil tiles the stamp texture its pressure names")
 func stampFollowsThePressure() throws {
     let light = try raster([band(.pencil1, pressure: 128)])
@@ -125,19 +137,22 @@ func stampFollowsThePressure() throws {
 
     // The tile repeats at its side: the band's row 64 units on is the same
     // row, up to the pair of variants each cell of the page takes.
-    var same = 0, all = 0
+    var same = 0
+    var all = 0
+
     for row in inside.y {
         for column in 130...600 {
             all += 1
+
             if hard.red[row * hard.width + column] == hard.red[row * hard.width + column + 64] { same += 1 }
         }
     }
     #expect(Double(same) / Double(all) > 0.7, "period of 64: \(Double(same) / Double(all))")
 }
 
-// A stroke running down the page, pressing harder as it goes: the map that
-// carries the pressure counts its rows the way the page does, or the dense
-// end would come out at the top.
+/// A stroke running down the page, pressing harder as it goes: the map that
+/// carries the pressure counts its rows the way the page does, or the dense
+/// end would come out at the top.
 @Test("The pressure lands on the unit it was written at")
 func pressureIsNotUpsideDown() throws {
     let points = stride(from: Float(50), through: 350, by: 6).map { y in
@@ -152,20 +167,24 @@ func pressureIsNotUpsideDown() throws {
     #expect(bottom > 0.8, "heavy end: \(bottom)")
 }
 
+/// Renders two pencil bands at pressures 180 and 200 twice and expects the same red channel both
+/// times.
 @Test("A page of pencil draws the same twice")
 func grainIsRepeatable() throws {
     let strokes = [band(.pencil2, pressure: 180), band(.pencil1, pressure: 200, y: 300)]
     #expect(try raster(strokes).red == raster(strokes).red)
 }
 
+/// Renders a `ballpoint2` band at pressure 128 and expects more than 99 percent coverage at a point
+/// inside it.
 @Test("A tool without grain is still a solid band")
 func solidToolsStaySolid() throws {
     let ballpoint = try raster([band(.ballpoint2, pressure: 128)])
     #expect(share(of: ballpoint, x: inside.x, y: inside.y) > 0.99)
 }
 
-// The overlay draws the same picture the renderer does: the contour becomes
-// the clip and the grain a stencil painted through it, one object a stroke.
+/// The overlay draws the same picture the renderer does: the contour becomes
+/// the clip and the grain a stencil painted through it, one object a stroke.
 @Test("The overlay paints a grained stroke through a stencil of its own")
 func markContentPaintsGrainThroughAStencil() throws {
     let box = CGRect(x: 0, y: 0, width: 300, height: 300)
@@ -201,8 +220,8 @@ func markContentPaintsGrainThroughAStencil() throws {
     #expect(String(decoding: brush.content, as: UTF8.self).contains("f Q"))
 }
 
-// The export draws the marker at 0.74 of the width the file carries, read
-// off a notebook written on the tablet; the band is solid inside.
+/// The export draws the marker at 0.74 of the width the file carries, read
+/// off a notebook written on the tablet; the band is solid inside.
 @Test("The marker is drawn narrower than its width, and solid")
 func markerIsNarrowedAndSolid() throws {
     let image = try raster([band(.marker2, pressure: 128)])
@@ -213,10 +232,10 @@ func markerIsNarrowedAndSolid() throws {
     #expect(share(of: image, x: inside.x, y: 186...190) < 0.01)
 }
 
-// The brush opens with pressure: nothing below a fifth of full, a scatter
-// of dots in a narrow band at a quarter — a tenth of a solid band's ink, as
-// on a notebook written on the tablet — and a solid band at 0.72 of its
-// width once pressed.
+/// The brush opens with pressure: nothing below a fifth of full, a scatter
+/// of dots in a narrow band at a quarter — a tenth of a solid band's ink, as
+/// on a notebook written on the tablet — and a solid band at 0.72 of its
+/// width once pressed.
 @Test("The brush opens with pressure")
 func brushOpensWithPressure() throws {
     let solid = try raster([band(.ballpoint2, pressure: 128)])

@@ -16,7 +16,9 @@ enum PDFDocumentInfo {
     /// in a static is shared mutable state through its toll-free bridge.
     static func dictionary(author: String?) -> CFDictionary {
         var info: [String: Any] = [kCGPDFContextCreator as String: RMRenderIdentity.credit]
+
         if let author, !author.isEmpty { info[kCGPDFContextAuthor as String] = author }
+
         return info as CFDictionary
     }
 }

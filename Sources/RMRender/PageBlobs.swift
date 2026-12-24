@@ -43,6 +43,7 @@ extension PageBlobs {
     /// Missing metadata permits index order. A fetch cancelled by the caller still ends a render.
     func content(in index: DocumentFiles, owner: String?) async throws -> Data? {
         guard let entry = index.file(withExtension: "content") else { return nil }
+
         do {
             return try await data(hash: entry.hash, name: entry.name, owner: owner)
         } catch let error where !RenderWork.isCancellation(error) {
@@ -53,27 +54,34 @@ extension PageBlobs {
 
 /// A file handed to a renderer, and who has to clean it up.
 public struct BlobFile: Sendable {
+    /// The file.
     public let url: URL
     /// `true` when the file is a temporary made for this call: a cached file
     /// belongs to the cache and must outlive the render.
     public let isTemporary: Bool
 
+    /// Creates a handle on `url`, marked temporary where the renderer is to remove it.
     public init(url: URL, isTemporary: Bool) {
         self.url = url
         self.isTemporary = isTemporary
     }
 
+    /// Removes the file when it is a temporary.
     func removeIfTemporary() {
         guard isTemporary, url.isFileURL else { return }
 
         // Unlink only the provider's file or link. A directory may contain unrelated files.
         url.withUnsafeFileSystemRepresentation { path in
+
             guard let path else {
                 RMRenderLog.pageError("annotated: the temporary original has no filesystem path")
                 return
             }
+
             guard unlink(path) != 0 else { return }
+
             let failure = errno
+
             if failure != ENOENT {
                 RMRenderLog.pageError("annotated: could not remove the temporary original (errno \(failure))")
             }

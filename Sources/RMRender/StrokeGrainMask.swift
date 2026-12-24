@@ -31,9 +31,13 @@ enum StrokeGrainMask {
     /// paper shows — an image mask paints where its sample is nought, in a
     /// PDF and in CoreGraphics alike, so the same bytes serve both.
     struct Bits: Sendable {
+        /// The width in pixels.
         let width: Int
+        /// The height in pixels.
         let height: Int
+        /// The length of a row in bytes.
         let bytesPerRow: Int
+        /// The bits, row by row.
         let data: [UInt8]
     }
 
@@ -41,7 +45,12 @@ enum StrokeGrainMask {
     /// to spare on every side for the round of a cap.
     static func box(of stroke: Stroke) -> CGRect? {
         guard let first = stroke.points.first else { return nil }
-        var minX = Double(first.x), maxX = minX, minY = Double(first.y), maxY = minY
+
+        var minX = Double(first.x)
+        var maxX = minX
+        var minY = Double(first.y)
+        var maxY = minY
+
         for point in stroke.points {
             let half = point.lineWidth / 2 + 1
             minX = min(minX, Double(point.x) - half)
@@ -49,14 +58,18 @@ enum StrokeGrainMask {
             minY = min(minY, Double(point.y) - half)
             maxY = max(maxY, Double(point.y) + half)
         }
+
         guard minX.isFinite, maxX.isFinite, minY.isFinite, maxY.isFinite else { return nil }
+
         let box = CGRect(
             x: floor(minX),
             y: floor(minY),
             width: ceil(maxX) - floor(minX),
             height: ceil(maxY) - floor(minY)
         )
+
         guard box.width >= 1, box.height >= 1 else { return nil }
+
         return box
     }
 
@@ -69,6 +82,7 @@ enum StrokeGrainMask {
     /// The mask `bits` say, as an image.
     static func image(of bits: Bits) -> CGImage? {
         guard let provider = CGDataProvider(data: Data(bits.data) as CFData) else { return nil }
+
         return CGImage(
             maskWidth: bits.width,
             height: bits.height,
@@ -84,26 +98,37 @@ enum StrokeGrainMask {
     /// The mask over `box`, or `nil` when there is nothing to build it from.
     static func bits(for stroke: Stroke, grain: StrokeGrain, in box: CGRect) -> Bits? {
         guard grain != .solid, stroke.points.count > 1 else { return nil }
+
         // A box is a page's worth of units at most. Checked as a double,
         // before `Int(_:)` — which traps on what is not a number or too
         // big — and before a map of its area is allocated.
         let side = Double(StrokeStreak.maximumSide)
+
         guard box.width.isFinite, box.height.isFinite,
-              box.width >= 1, box.height >= 1, box.width <= side, box.height <= side,
-              box.width * box.height <= Double(StrokeStreak.maximumUnits)
+            box.width >= 1, box.height >= 1, box.width <= side, box.height <= side,
+            box.width * box.height <= Double(StrokeStreak.maximumUnits)
         else { return nil }
-        let width = Int(box.width), height = Int(box.height)
+
+        let width = Int(box.width)
+        let height = Int(box.height)
+
         if grain == .streak {
             let ink = StrokeStreak.ink(of: stroke, in: box, width: width, height: height)
+
             guard ink.count == width * height else { return nil }
+
             return bits(width: width, height: height) { _, _, index in ink[index] }
         }
+
         guard let map = pressureMap(of: stroke, in: box, width: width, height: height) else { return nil }
+
         let textures = GrainTextures.shared
-        let originX = Int(box.minX), originY = Int(box.minY)
+        let originX = Int(box.minX)
+        let originY = Int(box.minY)
         // The rule for one unit, chosen once: whether the unit at `(x, y)`
         // under the pressure `step` is ink.
         let isInk: (_ x: Int, _ y: Int, _ step: Int) -> Bool
+
         switch grain {
         case .solid, .streak:
             return nil
@@ -127,6 +152,7 @@ enum StrokeGrainMask {
                 )
             }
         }
+
         return bits(width: width, height: height) { column, row, index in
             let byte = map[index]
             return byte != 0 && isInk(originX + column, originY + row, Int(byte) - 1)
@@ -136,6 +162,7 @@ enum StrokeGrainMask {
     /// The hash salts of the first pencil's tile pairs and of the noise of
     /// the second pencil and the brush.
     static let stampSalt: UInt64 = 0x7374_616D_7074_696C
+    /// The hash salt of the noise.
     static let noiseSalt: UInt64 = 0x6772_6170_6869_7465
 
     /// Which two of the four tile variants lay the unit at `(x, y)`.
@@ -152,7 +179,8 @@ enum StrokeGrainMask {
     ///
     /// A grain that wants one tile takes `first`.
     static func tileVariants(x: Int, y: Int, salt: UInt64) -> (first: Int, second: Int) {
-        let cellX = Int64(x >> 6), cellY = Int64(y >> 6)
+        let cellX = Int64(x >> 6)
+        let cellY = Int64(y >> 6)
         let hash = GrainHash.hash(cellX, cellY, salt: salt)
         let first = Int(hash & 3)
         let second = (first + 1 + Int((hash >> 2) % 3)) & 3
@@ -177,12 +205,15 @@ enum StrokeGrainMask {
         // One bit a pixel, set where the paper shows: an image mask paints
         // where its sample is nought. Starts all paper, and every inked
         // texel clears its square of bits.
-        let maskWidth = width * texelPixels, maskHeight = height * texelPixels
+        let maskWidth = width * texelPixels
+        let maskHeight = height * texelPixels
         let bytesPerRow = (maskWidth + 7) / 8
         var mask = [UInt8](repeating: 0xFF, count: bytesPerRow * maskHeight)
+
         for row in 0..<height {
             for column in 0..<width {
                 guard isInk(column, row, row * width + column) else { continue }
+
                 for pixelRow in (row * texelPixels)..<((row + 1) * texelPixels) {
                     for pixelColumn in (column * texelPixels)..<((column + 1) * texelPixels) {
                         mask[pixelRow * bytesPerRow + (pixelColumn >> 3)] &= ~(0x80 >> UInt8(pixelColumn & 7))
@@ -190,6 +221,7 @@ enum StrokeGrainMask {
                 }
             }
         }
+
         return Bits(width: maskWidth, height: maskHeight, bytesPerRow: bytesPerRow, data: mask)
     }
 
@@ -203,9 +235,11 @@ enum StrokeGrainMask {
     private static let densityByStep: [Double] = (0..<pressureSteps).map {
         Calibration.noiseDensity(pressure: Double($0) / Double(pressureSteps - 1))
     }
+    /// The brush's ink density at each pressure step.
     private static let bristleDensityByStep: [Double] = (0..<pressureSteps).map {
         Calibration.brushDensity(pressure: Double($0) / Double(pressureSteps - 1))
     }
+    /// The tile family of a pencil at each pressure step.
     private static let familyByStep: [GrainTextures.Family] = (0..<pressureSteps).map {
         Calibration.stampFamily(pressure: Double($0) / Double(pressureSteps - 1))
     }
@@ -223,31 +257,45 @@ enum StrokeGrainMask {
     /// and a later one overwrites an earlier one where they overlap.
     private static func pressureMap(of stroke: Stroke, in box: CGRect, width: Int, height: Int) -> [UInt8]? {
         guard box.minX.isFinite, box.minY.isFinite else { return nil }
+
         var map = [UInt8](repeating: 0, count: width * height)
-        let originX = Double(box.minX), originY = Double(box.minY)
+        let originX = Double(box.minX)
+        let originY = Double(box.minY)
         let points = stroke.points
+
         for index in 0..<(points.count - 1) {
-            let from = points[index], to = points[index + 1]
+            let from = points[index]
+            let to = points[index + 1]
             let pressure = (from.pressureShare + to.pressureShare) / 2
             let byte = UInt8(1 + Int((pressure * Double(pressureSteps - 1)).rounded()))
             let radius = max(from.lineWidth, to.lineWidth) / 2 + 1
-            let ax = Double(from.x), ay = Double(from.y)
-            let ex = Double(to.x) - ax, ey = Double(to.y) - ay
+            let ax = Double(from.x)
+            let ay = Double(from.y)
+            let ex = Double(to.x) - ax
+            let ey = Double(to.y) - ay
             let squared = ex * ex + ey * ey
+
             guard ax.isFinite, ay.isFinite, squared.isFinite,
-                  let rows = cells(min(ay, ay + ey) - radius - originY, max(ay, ay + ey) + radius - originY, count: height),
-                  let columns = cells(min(ax, ax + ex) - radius - originX, max(ax, ax + ex) + radius - originX, count: width)
+                let rows = cells(
+                    min(ay, ay + ey) - radius - originY, max(ay, ay + ey) + radius - originY, count: height),
+                let columns = cells(
+                    min(ax, ax + ex) - radius - originX, max(ax, ax + ex) + radius - originX, count: width)
             else { continue }
+
             for row in rows {
                 let cy = originY + Double(row) + 0.5 - ay
+
                 for column in columns {
                     let cx = originX + Double(column) + 0.5 - ax
                     let tau = squared > 0 ? min(max((cx * ex + cy * ey) / squared, 0), 1) : 0
-                    let qx = cx - ex * tau, qy = cy - ey * tau
+                    let qx = cx - ex * tau
+                    let qy = cy - ey * tau
+
                     if qx * qx + qy * qy <= radius * radius { map[row * width + column] = byte }
                 }
             }
         }
+
         return map
     }
 
@@ -255,9 +303,12 @@ enum StrokeGrainMask {
     /// clamped while still a double, before `Int(_:)`.
     private static func cells(_ low: Double, _ high: Double, count: Int) -> ClosedRange<Int>? {
         guard low.isFinite, high.isFinite, low <= high else { return nil }
+
         let first = max((low - 0.5).rounded(.up), 0)
         let last = min((high - 0.5).rounded(.down), Double(count - 1))
+
         guard first <= last else { return nil }
+
         return Int(first)...Int(last)
     }
 }

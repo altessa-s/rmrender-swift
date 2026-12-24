@@ -21,6 +21,7 @@ public struct DocumentFile: Sendable, Hashable {
     /// byte has arrived.
     public let size: Int64
 
+    /// Creates a file entry from its content hash, name and size in bytes.
     public init(hash: String, name: String, size: Int64) {
         self.hash = hash
         self.name = name
@@ -36,7 +37,9 @@ public struct DocumentFile: Sendable, Hashable {
     /// last component on purpose: a dot in a folder's name is not ours.
     public var fileExtension: String {
         let name = fileName
+
         guard let dot = name.lastIndex(of: ".") else { return "" }
+
         return String(name[name.index(after: dot)...])
     }
 
@@ -44,15 +47,19 @@ public struct DocumentFile: Sendable, Hashable {
     /// what `.content` names its pages by.
     public var fileBaseName: String {
         let name = fileName
+
         guard let dot = name.lastIndex(of: ".") else { return name }
+
         return String(name[..<dot])
     }
 }
 
 /// The files of one document.
 public struct DocumentFiles: Sendable, Hashable {
+    /// The files of the document.
     public let files: [DocumentFile]
 
+    /// Creates an index of `files`.
     public init(files: [DocumentFile]) {
         self.files = files
     }

@@ -40,8 +40,10 @@ enum PageAssets {
     /// the bytes did.
     static func decoded(_ assets: [String: Data], channel: String) -> [String: CGImage] {
         var kept: [String: CGImage] = [:]
+
         for name in assets.keys.sorted() {
             guard let data = assets[name] else { continue }
+
             guard let image = PageRenderer.decodeImage(data) else {
                 RMRenderLog.pageError(
                     """
@@ -51,8 +53,10 @@ enum PageAssets {
                 )
                 continue
             }
+
             kept[name] = image
         }
+
         return kept
     }
 
@@ -63,12 +67,16 @@ enum PageAssets {
     static func holes(in pages: [[String]], available: Set<String>) -> (pages: Int, images: Int) {
         var missing: Set<String> = []
         var pagesWithHoles = 0
+
         for files in pages {
             let lost = files.filter { !available.contains($0) }
+
             guard !lost.isEmpty else { continue }
+
             pagesWithHoles += 1
             missing.formUnion(lost)
         }
+
         return (pagesWithHoles, missing.count)
     }
 
@@ -91,9 +99,12 @@ enum PageAssets {
 
         var assets: [String: Data] = [:]
         var held = 0
+
         for entry in index.files {
             let name = entry.fileName
+
             guard wanted.contains(name), assets[name] == nil else { continue }
+
             // Refused before it is fetched, on the size the index states, so a
             // document that cannot fit costs nothing to find out about. Put as
             // what is left rather than as a sum: the size is the index's word,
@@ -107,8 +118,10 @@ enum PageAssets {
                 )
                 continue
             }
+
             do {
                 let data = try await fetch(entry)
+
                 // Weighed again on what arrived: the stated size is the
                 // index's word, and an attachment that said nought and
                 // brought a gigabyte would otherwise be held to the end of
@@ -122,6 +135,7 @@ enum PageAssets {
                     )
                     continue
                 }
+
                 held += data.count
                 assets[name] = data
             } catch let error where !RenderWork.isCancellation(error) {
@@ -132,6 +146,7 @@ enum PageAssets {
                 )
             }
         }
+
         // Counted rather than inferred from the lines above: an attachment the
         // index never listed at all is named nowhere else, and it leaves the
         // same hole as one that was refused or failed to arrive.
@@ -143,6 +158,7 @@ enum PageAssets {
                 """
             )
         }
+
         return assets
     }
 }

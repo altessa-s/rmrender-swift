@@ -5,15 +5,16 @@
 import CoreGraphics
 import Foundation
 import RMLines
-@testable import RMRender
 import Testing
+
+@testable import RMRender
 
 // The file itself: what the parser keeps, skips and refuses.
 
-// A hidden layer keeps everything it holds: the strokes are in the file with
-// every one of their points, and it is the layer that is put away, not its
-// contents. Draw them anyway and the user sees what they hid — quietly, with
-// nothing to say it happened.
+/// A hidden layer keeps everything it holds: the strokes are in the file with
+/// every one of their points, and it is the layer that is put away, not its
+/// contents. Draw them anyway and the user sees what they hid — quietly, with
+/// nothing to say it happened.
 @Test("The strokes of a hidden layer are not drawn")
 func hiddenLayerIsNotDrawn() throws {
     let shown = try RMParser.parsePage(makePage(layerVisible: true))
@@ -25,17 +26,17 @@ func hiddenLayerIsNotDrawn() throws {
     #expect(hidden.skippedBlocks == shown.skippedBlocks)
 }
 
-// Rubbing something out does not take it out of the file, and a stroke rubbed
-// out in the middle is not one stroke with a hole. On a live notebook
-// whose last line was partly erased, ten stroke blocks appear, of which
-// three carry no value at all — the tombstones of what was erased — and seven
-// carry the surviving pieces. The tablet deletes the item and adds the pieces
-// as items of their own, the way a CRDT does everything.
-//
-// So there is nothing to subtract and no eraser stroke to skip: the erased part
-// simply is not in the file as anything drawable. What matters is that a block
-// without a value is read as erased rather than as a page we failed to parse —
-// on a long-edited page there is more erased than left.
+/// Rubbing something out does not take it out of the file, and a stroke rubbed
+/// out in the middle is not one stroke with a hole. On a live notebook
+/// whose last line was partly erased, ten stroke blocks appear, of which
+/// three carry no value at all — the tombstones of what was erased — and seven
+/// carry the surviving pieces. The tablet deletes the item and adds the pieces
+/// as items of their own, the way a CRDT does everything.
+///
+/// So there is nothing to subtract and no eraser stroke to skip: the erased part
+/// simply is not in the file as anything drawable. What matters is that a block
+/// without a value is read as erased rather than as a page we failed to parse —
+/// on a long-edited page there is more erased than left.
 @Test("An erased stroke is not drawn and not counted as a loss")
 func erasedStrokeIsNotALoss() throws {
     let page = try RMParser.parsePage(makePage(erased: true))
@@ -46,9 +47,9 @@ func erasedStrokeIsNotALoss() throws {
     #expect(page.skippedBlocks == 0)
 }
 
-// The user can hide the page's template and the imported PDF behind it, and
-// both switches are written into the scene info block. Unread, they made the
-// volume draw what the tablet does not show — with nothing to say why.
+/// The user can hide the page's template and the imported PDF behind it, and
+/// both switches are written into the scene info block. Unread, they made the
+/// volume draw what the tablet does not show — with nothing to say why.
 @Test("The visibility of the background and the source document is read")
 func sceneInfoVisibilityFlagsAreRead() throws {
     let header = RMParser.header.utf8.count
@@ -104,7 +105,7 @@ private func sceneTreeBlock(
     block.append(0)
     block.append(1)
     block.append(1)
-    block.append(0x01)                                    // scene tree
+    block.append(0x01)  // scene tree
     block.append(contentsOf: payload.bytes)
     return block.bytes
 }
@@ -122,12 +123,13 @@ private func groupItemBlock(
     payload.appendID(index: 1, parent)
     payload.appendID(index: 2, item)
     payload.appendID(index: 3, left)
-    payload.appendID(index: 4, (author: 0, counter: 0))   // right
+    payload.appendID(index: 4, (author: 0, counter: 0))  // right
     payload.appendTag(index: 5, type: 0x4)
     payload.append(uint32: deleted)
+
     if let node {
         var value = FixtureWriter()
-        value.append(0x02)                                // value type: group
+        value.append(0x02)  // value type: group
         value.appendID(index: 2, node)
         payload.appendTag(index: 6, type: 0xC)
         payload.append(uint32: UInt32(value.bytes.count))
@@ -139,7 +141,7 @@ private func groupItemBlock(
     block.append(0)
     block.append(1)
     block.append(1)
-    block.append(0x04)                                    // group item
+    block.append(0x04)  // group item
     block.append(contentsOf: payload.bytes)
     return block.bytes
 }
@@ -162,9 +164,11 @@ private func reorderedLayersPage(removeLayer: (author: UInt8, counter: UInt64)? 
     blocks += sceneTreeBlock(record: layer1, inTree: true)
     blocks += sceneTreeBlock(record: layer2, inTree: true)
     blocks += sceneTreeBlock(record: layer3, inTree: true)
+
     if let removeLayer {
         blocks += sceneTreeBlock(record: (1, 38), target: removeLayer, inTree: false, parent: (0, 0))
     }
+
     blocks += groupItemBlock(item: (0, 13), left: (0, 0), node: layer1)
     blocks += groupItemBlock(item: (1, 22), left: (0, 13), node: layer2)
     blocks += groupItemBlock(item: (1, 26), left: (1, 22), deleted: 1)
@@ -189,10 +193,10 @@ private func reorderedLayersPage(removeLayer: (author: UInt8, counter: UInt64)? 
     )
 }
 
-// The file order of strokes stops being the order of layers the moment the
-// user reorders them: the tablet rewrites the chain of `0x04` and not one
-// stroke. The head of the chain is the bottom layer, drawn first; a tie
-// between records sharing a `left` goes to the newer identifier.
+/// The file order of strokes stops being the order of layers the moment the
+/// user reorders them: the tablet rewrites the chain of `0x04` and not one
+/// stroke. The head of the chain is the bottom layer, drawn first; a tie
+/// between records sharing a `left` goes to the newer identifier.
 @Test("Layers draw in 0x04 chain order, not file order")
 func layersDrawInChainOrderNotFileOrder() throws {
     let page = try RMParser.parsePage(reorderedLayersPage())
@@ -201,10 +205,10 @@ func layersDrawInChainOrderNotFileOrder() throws {
     #expect(page.strokes.map(\.color) == [.blue, .black, .red])
 }
 
-// A deleted layer is present in `0x02` (name, visible) and in `0x04` (its
-// chain record), and absent only from the tree — `0x01` is the one authority.
-// Locally the tablet wipes the strokes too, but a merge of two devices makes
-// no such promise, so the parser must not lean on the wipe.
+/// A deleted layer is present in `0x02` (name, visible) and in `0x04` (its
+/// chain record), and absent only from the tree — `0x01` is the one authority.
+/// Locally the tablet wipes the strokes too, but a merge of two devices makes
+/// no such promise, so the parser must not lean on the wipe.
 @Test("A layer removed via 0x01 is not drawn even with its 0x02 and 0x04 present")
 func removedLayerIsNotDrawn() throws {
     let page = try RMParser.parsePage(reorderedLayersPage(removeLayer: (1, 18)))
@@ -250,11 +254,11 @@ private func twoDeviceLayersPage() -> Data {
     )
 }
 
-// Two counters tie only across authors, and there the tablet draws the
-// higher author's layer over the lower's: an exported PDF of such a page
-// shows the cyan stroke over the red where the two cross. The counter rule is
-// the other way — the newer identifier goes first — so the two are kept
-// apart.
+/// Two counters tie only across authors, and there the tablet draws the
+/// higher author's layer over the lower's: an exported PDF of such a page
+/// shows the cyan stroke over the red where the two cross. The counter rule is
+/// the other way — the newer identifier goes first — so the two are kept
+/// apart.
 @Test("Layers added by two devices at once: the higher author draws on top")
 func twoDeviceLayersOrderByAuthor() throws {
     let page = try RMParser.parsePage(twoDeviceLayersPage())
@@ -269,7 +273,7 @@ func attachmentMapBlock(key: [UInt8], file: String) -> [UInt8] {
     inner.appendID(index: 1, (author: 0, counter: 0))
     var string = FixtureWriter()
     string.append(varuint: UInt64(file.utf8.count))
-    string.append(1)                                      // encoding marker
+    string.append(1)  // encoding marker
     string.append(contentsOf: Array(file.utf8))
     inner.appendBlock(index: 2, string.bytes)
     inner.appendTag(index: 2, type: 0x4)
@@ -278,7 +282,7 @@ func attachmentMapBlock(key: [UInt8], file: String) -> [UInt8] {
     inner.append(17)
 
     var entry = FixtureWriter()
-    entry.append(contentsOf: key)                         // 16 opaque bytes
+    entry.append(contentsOf: key)  // 16 opaque bytes
     entry.appendBlock(index: 1, inner.bytes)
 
     var list = FixtureWriter()
@@ -293,7 +297,7 @@ func attachmentMapBlock(key: [UInt8], file: String) -> [UInt8] {
     block.append(0)
     block.append(3)
     block.append(3)
-    block.append(0x0E)                                    // attachment map
+    block.append(0x0E)  // attachment map
     block.append(contentsOf: payload.bytes)
     return block.bytes
 }
@@ -301,9 +305,13 @@ func attachmentMapBlock(key: [UInt8], file: String) -> [UInt8] {
 /// One corner of a placed image: where it lands on the sheet, and which
 /// corner of the picture goes there.
 struct ImageVertex {
+    /// The horizontal position.
     var x: Float
+    /// The vertical position.
     var y: Float
+    /// The horizontal position in the picture.
     var u: Float
+    /// The vertical position in the picture.
     var v: Float
 }
 
@@ -316,7 +324,7 @@ func imageItemBlock(
     vertices: [ImageVertex]
 ) -> [UInt8] {
     var value = FixtureWriter()
-    value.append(0x07)                                    // value type: image
+    value.append(0x07)  // value type: image
     var reference = FixtureWriter()
     reference.appendID(index: 1, (author: 0, counter: 0))
     // The key travels in a tag-2 wrapper of its own.
@@ -325,12 +333,14 @@ func imageItemBlock(
     value.appendID(index: 2, (author: 0, counter: 0))
     var corners = FixtureWriter()
     corners.append(varuint: UInt64(vertices.count * 4))
+
     for vertex in vertices {
         corners.append(float: vertex.x)
         corners.append(float: vertex.y)
         corners.append(float: vertex.u)
         corners.append(float: vertex.v)
     }
+
     value.appendBlock(index: 3, corners.bytes)
 
     var payload = FixtureWriter()
@@ -347,14 +357,14 @@ func imageItemBlock(
     block.append(0)
     block.append(2)
     block.append(2)
-    block.append(0x0F)                                    // image item
+    block.append(0x0F)  // image item
     block.append(contentsOf: payload.bytes)
     return block.bytes
 }
 
-// Skipping the blocks by length leaves a page of captures blank:
-// nothing of a capture lives anywhere else — the tablet
-// rasterises it whole (PLAN-TEXT).
+/// Skipping the blocks by length leaves a page of captures blank:
+/// nothing of a capture lives anywhere else — the tablet
+/// rasterises it whole (PLAN-TEXT).
 @Test("An image is read: name from the attachment map, vertices, place in the sequence")
 func imageBlocksAreRead() throws {
     let key: [UInt8] = Array(0..<16)
@@ -390,23 +400,25 @@ func imageBlocksAreRead() throws {
     // dropped with a log line, not crashed on.
     let orphan = Data(
         Array(strokePage.prefix(header))
-            + imageItemBlock(item: (1, 20), key: Array(repeating: 9, count: 16), vertices: [
-                ImageVertex(x: 0, y: 0, u: 0, v: 0),
-                ImageVertex(x: 1, y: 0, u: 1, v: 0),
-                ImageVertex(x: 1, y: 1, u: 1, v: 1),
-                ImageVertex(x: 0, y: 1, u: 0, v: 1),
-            ])
+            + imageItemBlock(
+                item: (1, 20), key: Array(repeating: 9, count: 16),
+                vertices: [
+                    ImageVertex(x: 0, y: 0, u: 0, v: 0),
+                    ImageVertex(x: 1, y: 0, u: 1, v: 0),
+                    ImageVertex(x: 1, y: 1, u: 1, v: 1),
+                    ImageVertex(x: 0, y: 1, u: 0, v: 1),
+                ])
             + Array(strokePage.dropFirst(header))
     )
     #expect(try RMParser.parsePage(orphan).images.isEmpty)
 }
 
-// The file numbers the characters of the text in Unicode scalars, not in
-// grapheme clusters: an Arabic vowel mark is a scalar of its own and gets an
-// identifier, while a grapheme count swallows it into its base letter. Read
-// by graphemes, every style key and anchor after the first diacritic would
-// point one short per diacritic, and styles and anchors would land on the
-// wrong character.
+/// The file numbers the characters of the text in Unicode scalars, not in
+/// grapheme clusters: an Arabic vowel mark is a scalar of its own and gets an
+/// identifier, while a grapheme count swallows it into its base letter. Read
+/// by graphemes, every style key and anchor after the first diacritic would
+/// point one short per diacritic, and styles and anchors would land on the
+/// wrong character.
 @Test("Characters are numbered in scalars: a style behind an Arabic diacritic finds its paragraph")
 func charactersAreNumberedInScalars() throws {
     // "مُا" — letter, diacritic, letter: three scalars, two graphemes. Then
@@ -420,10 +432,10 @@ func charactersAreNumberedInScalars() throws {
     #expect(text.formats[1]?.style == .heading, "the style found its paragraph by the scalar key")
 }
 
-// The horizontal of an anchor is written in the file — `anchor_origin_x`,
-// tag 10 of the tree node — skipping it and recomputing from our own
-// layout fails on the boundary of two writing directions, where the layout cannot know the
-// answer: the file and the layout genuinely disagree there.
+/// The horizontal of an anchor is written in the file — `anchor_origin_x`,
+/// tag 10 of the tree node — skipping it and recomputing from our own
+/// layout fails on the boundary of two writing directions, where the layout cannot know the
+/// answer: the file and the layout genuinely disagree there.
 @Test("The anchor's horizontal is read from the file, not recomputed")
 func anchorOriginXIsReadFromTheFile() throws {
     let page = try RMParser.parsePage(makeAnchoredPage(originX: 572.0))
@@ -445,6 +457,8 @@ func anchorOriginXIsReadFromTheFile() throws {
     #expect(absent.strokes.first?.anchor == TextAnchor(paragraph: 0, offset: 3))
 }
 
+/// Parses a default one-stroke page that has no visibility block at all and expects its single
+/// stroke kept.
 @Test("A page with no visibility flag at all is drawn in full")
 func aPageWithoutVisibilityIsDrawn() throws {
     // An untouched layer carries no flag. Absent has to mean shown: read the
@@ -453,19 +467,19 @@ func aPageWithoutVisibilityIsDrawn() throws {
     #expect(page.strokes.count == 1)
 }
 
-// Bold and italic are nowhere in the list of paragraph styles: a paragraph with
-// a bold word calls itself plain, and the markup lives on the characters — a
-// pair of records of no text at all, fencing the stretch off, with the sign
-// inside their value. Read only the styles and the emphasis vanishes without a
-// word.
+/// Bold and italic are nowhere in the list of paragraph styles: a paragraph with
+/// a bold word calls itself plain, and the markup lives on the characters — a
+/// pair of records of no text at all, fencing the stretch off, with the sign
+/// inside their value. Read only the styles and the emphasis vanishes without a
+/// word.
 @Test("A bold stretch is read off the records that fence it")
 func readsBoldRun() throws {
     let page = try RMParser.parsePage(
         makeTextPage(records: [
             TextRecord(id: (1, 10), left: (0, 0), text: "ab"),
-            TextRecord(id: (1, 50), left: (1, 11), faceMark: 1),      // bold on
+            TextRecord(id: (1, 50), left: (1, 11), faceMark: 1),  // bold on
             TextRecord(id: (1, 20), left: (1, 50), text: "cd"),
-            TextRecord(id: (1, 51), left: (1, 21), faceMark: 2),      // bold off
+            TextRecord(id: (1, 51), left: (1, 21), faceMark: 2),  // bold off
             TextRecord(id: (1, 30), left: (1, 51), text: "ef"),
         ])
     )
@@ -475,6 +489,8 @@ func readsBoldRun() throws {
     #expect(text.faces[0] == [FaceRun(range: 2..<4, bold: true, italic: false)])
 }
 
+/// Parses text with the italic-on and italic-off marks around two characters and expects a face run
+/// over 2..<4 that is italic and not bold.
 @Test("Italic has marks of its own, not the same pair as bold")
 func readsItalicRun() throws {
     // Odd switches on and even switches off, but the numbers differ by face:
@@ -482,7 +498,7 @@ func readsItalicRun() throws {
     let page = try RMParser.parsePage(
         makeTextPage(records: [
             TextRecord(id: (1, 10), left: (0, 0), text: "ab"),
-            TextRecord(id: (1, 50), left: (1, 11), faceMark: 3),      // italic on
+            TextRecord(id: (1, 50), left: (1, 11), faceMark: 3),  // italic on
             TextRecord(id: (1, 20), left: (1, 50), text: "cd"),
         ])
     )
@@ -491,6 +507,8 @@ func readsItalicRun() throws {
     #expect(text.faces[0] == [FaceRun(range: 2..<4, bold: false, italic: true)])
 }
 
+/// Parses two lines "ab" and "cd" with bold switched on and never off and expects a bold run over
+/// 0..<2 on each line and no run beyond it.
 @Test("A face that is never switched off runs to the end of the line, and no further")
 func faceEndsWithTheLine() throws {
     let page = try RMParser.parsePage(
@@ -508,9 +526,9 @@ func faceEndsWithTheLine() throws {
     #expect(text.faces[1] == [FaceRun(range: 0..<2, bold: true, italic: false)])
 }
 
-// `tag 1` is not the whole style. Two paragraphs both carrying 3 are drawn by
-// the tablet at 46 and at 36, and the only thing between them is whether the
-// record goes on. Reading the first field and stopping ran the two together.
+/// `tag 1` is not the whole style. Two paragraphs both carrying 3 are drawn by
+/// the tablet at 46 and at 36, and the only thing between them is whether the
+/// record goes on. Reading the first field and stopping ran the two together.
 @Test("A style record that goes on is a different paragraph")
 func readsFurtherStyleFields() throws {
     let page = try RMParser.parsePage(
@@ -530,8 +548,8 @@ func readsFurtherStyleFields() throws {
     #expect(text.formats[1] == ParagraphFormat(style: .subheading, hasFurtherFields: true))
 }
 
-// The width is in the file outright, and reading it needs no assumption about
-// where the column sits on the sheet.
+/// The width is in the file outright, and reading it needs no assumption about
+/// where the column sits on the sheet.
 @Test("The column width is read from the field, not worked out from the origin")
 func readsColumnWidth() throws {
     let declared = try RMParser.parsePage(
@@ -551,6 +569,8 @@ func readsColumnWidth() throws {
     #expect(try #require(silent.text).columnWidth == nil, "no field, no answer to invent")
 }
 
+/// Parses a highlight-palette stroke that carries the ARGB 0xFFFFC38C and expects the palette color
+/// still read, argb kept, and rgb of 1, 195/255 and 140/255, and a pink variant to differ.
 @Test("An explicit colour wins over the palette index")
 func readsExplicitColour() throws {
     // The highlighter gives every highlight the same palette index and writes
@@ -584,6 +604,8 @@ func readsExplicitColour() throws {
     )
 }
 
+/// Parses a red-palette stroke without the colour tail and expects `argb` nil and `rgb` equal to
+/// `PenColor.red.rgb`.
 @Test("Without an explicit colour the palette still rules")
 func fallsBackToPaletteWithoutExplicitColour() throws {
     let page = try RMParser.parsePage(makePage(color: UInt32(PenColor.red.rawValue)))
@@ -593,6 +615,8 @@ func fallsBackToPaletteWithoutExplicitColour() throws {
     #expect(stroke.rgb == PenColor.red.rgb)
 }
 
+/// Parses a two-point fineliner stroke and expects the tool, blue colour, thickness scale 2, points
+/// (…, 10, 20) and no skipped block.
 @Test("A stroke parses with all its fields")
 func parsesStroke() throws {
     let page = try RMParser.parsePage(makePage())
@@ -608,6 +632,7 @@ func parsesStroke() throws {
     #expect(page.skippedBlocks == 0)
 }
 
+/// Parses 32 bytes of ordinary text and expects a `ParseError`.
 @Test("A foreign header gives a clear error, not garbage on the page")
 func rejectsForeignHeader() {
     let data = Data("not that format at all, honestly".utf8)
@@ -616,6 +641,7 @@ func rejectsForeignHeader() {
     }
 }
 
+/// Parses a page whose only block has type 0x06 and expects no strokes and one skipped block.
 @Test("An unknown block is skipped and counted")
 func countsUnknownBlocks() throws {
     // A type this version has never seen. It is stepped over by length, and
@@ -627,6 +653,8 @@ func countsUnknownBlocks() throws {
     #expect(page.skippedBlocks == 1)
 }
 
+/// Parses a page with typed text and a page with a stroke and expects text on the first, strokes on
+/// the second and zero skipped blocks on both.
 @Test("A page we read in full counts nothing as skipped")
 func aFullyReadPageSkipsNothing() throws {
     // The count says "blocks we did not understand": the text, the scene
@@ -646,6 +674,8 @@ func aFullyReadPageSkipsNothing() throws {
     #expect(drawn.skippedBlocks == 0)
 }
 
+/// Parses the same stroke page with and without its opening service blocks and expects zero skipped
+/// blocks and one stroke in both.
 @Test("The service blocks every page opens with are not a loss")
 func serviceQuartetIsNotCounted() throws {
     // `09 00 0a` stand in front of the scene on every page the tablet writes.
@@ -669,6 +699,7 @@ func serviceQuartetIsNotCounted() throws {
 // declares one thing and carries another, and the answer has to be the same
 // every time: the parse returns, the page survives, and the loss is counted.
 
+/// Parses a stroke whose points length is 0xFFFFFF00 and expects no strokes and one skipped block.
 @Test("A stroke declaring more points than it carries is one lost stroke")
 func rejectsPointsRunningPastTheValue() throws {
     // Three hundred million points at sixteen bytes apiece is five gigabytes,
@@ -682,6 +713,9 @@ func rejectsPointsRunningPastTheValue() throws {
     #expect(page.skippedBlocks == 1, "the stroke is a loss, and the count is where losses are said")
 }
 
+/// Parses a page with both a canvas of 820.2953 x 1458.3029 and a rounded sheet, one with only the
+/// sheet, which gives 1620 x 2160, and one with only an exact canvas of 1404.5 x 1872.25, and
+/// expects each size back.
 @Test("The unrounded canvas wins over the rounded sheet, and a page with only one still has a sheet")
 func theCanvasOutranksTheRoundedSheet() throws {
     // Tag 5 is the sheet in whole units, tag 7 the same sheet as two float64 —
@@ -695,12 +729,13 @@ func theCanvasOutranksTheRoundedSheet() throws {
     }
 
     let both = try RMParser.parsePage(
-        page(sceneInfoBlock(
-            backgroundVisible: nil,
-            rootDocumentVisible: nil,
-            size: (820, 1458),
-            canvas: (820.2953, 1458.3029)
-        ))
+        page(
+            sceneInfoBlock(
+                backgroundVisible: nil,
+                rootDocumentVisible: nil,
+                size: (820, 1458),
+                canvas: (820.2953, 1458.3029)
+            ))
     )
     let size = try #require(both.paperSize)
     #expect(abs(size.width - 820.2953) < 0.0001)
@@ -714,16 +749,19 @@ func theCanvasOutranksTheRoundedSheet() throws {
 
     // And only the exact one is enough by itself.
     let exact = try RMParser.parsePage(
-        page(sceneInfoBlock(
-            backgroundVisible: nil,
-            rootDocumentVisible: nil,
-            size: nil,
-            canvas: (1404.5, 1872.25)
-        ))
+        page(
+            sceneInfoBlock(
+                backgroundVisible: nil,
+                rootDocumentVisible: nil,
+                size: nil,
+                canvas: (1404.5, 1872.25)
+            ))
     )
     #expect(exact.paperSize == CGSize(width: 1404.5, height: 1872.25))
 }
 
+/// Parses text characters whose left neighbours chain, tie or reverse, and expects "one two three",
+/// "one two " and "two one " rather than file order.
 @Test("Text records read in CRDT order: a shared left, a deletion, and file order last of all")
 func textReadsInCrdtOrderNotFileOrder() throws {
     // The chain, written backwards. Each record hangs off the last character
@@ -764,6 +802,8 @@ func textReadsInCrdtOrderNotFileOrder() throws {
     #expect(try #require(reversed.text).lines == ["two one "])
 }
 
+/// Parses a stroke at the bottom of a chain of 2,000 nested groups and expects it drawn with no
+/// skipped block, and no stack overflow.
 @Test("A deep chain of groups is walked without the call stack")
 func deeplyNestedGroupsAreWalkedIteratively() throws {
     // Groups nest as deeply as the file says, and the depth is not the
@@ -773,6 +813,7 @@ func deeplyNestedGroupsAreWalkedIteratively() throws {
     // extension. Two thousand deep, which is past what a task's stack holds.
     let depth = 2000
     var blocks: [UInt8] = []
+
     for level in 0..<depth {
         let parent: (author: UInt8, counter: UInt64) = (1, UInt64(level + 1))
         let child: (author: UInt8, counter: UInt64) = (1, UInt64(level + 2))
@@ -781,6 +822,7 @@ func deeplyNestedGroupsAreWalkedIteratively() throws {
             parent: parent, item: (2, UInt64(level + 1)), left: (0, 0), node: child
         )
     }
+
     // The stroke sits at the bottom of the chain.
     let deepest: (author: UInt8, counter: UInt64) = (1, UInt64(depth + 1))
     let stroke = makePage(parent: deepest, item: (3, 1), left: (0, 0), service: false)
@@ -795,6 +837,8 @@ func deeplyNestedGroupsAreWalkedIteratively() throws {
     #expect(page.skippedBlocks == 0)
 }
 
+/// Parses a stroke whose points length and value length are both 0xFFFFFF00 and expects no strokes
+/// and one skipped block.
 @Test("A value declared longer than its block does not widen what the points may claim")
 func rejectsValueRunningPastTheBlock() throws {
     // The points are bounded by the end of their value — and the value's own
@@ -807,6 +851,8 @@ func rejectsValueRunningPastTheBlock() throws {
     #expect(page.skippedBlocks == 1)
 }
 
+/// Parses a highlight with a true count, one declaring a billion rectangles and one declaring
+/// Int.max, and expects the honest one read and the other two dropped as one skipped block each.
 @Test("A highlight declaring more rectangles than it carries loses only itself")
 func rejectsRectangleCountBeyondTheBlock() throws {
     let honest = try RMParser.parsePage(makeHighlightPage())
@@ -842,11 +888,14 @@ private func isFinite(_ rect: CGRect) -> Bool {
     rect.minX.isFinite && rect.minY.isFinite && rect.width.isFinite && rect.height.isFinite
 }
 
+/// Puts NaN and infinite values in the first, middle and last point of a stroke and expects no
+/// stroke, one skipped block and finite content bounds, while an ordinary page keeps its stroke.
 @Test("A stroke with a point that is not a number is lost whole, counted, and leaves a finite sheet")
 func rejectsNonFinitePoints() throws {
     let wild: [(name: String, value: Float)] = [
         ("NaN", .nan), ("+Inf", .infinity), ("-Inf", -.infinity),
     ]
+
     for (name, value) in wild {
         // On the first point and on the last, because that is what decides the
         // outcome: a bad number as the first point poisons the bounds
@@ -856,6 +905,7 @@ func rejectsNonFinitePoints() throws {
             ("first", [StrokeSample(x: value, y: 0), StrokeSample(x: 10, y: 20)]),
             ("last", [StrokeSample(x: 0, y: 0), StrokeSample(x: 10, y: value)]),
         ]
+
         for place in places {
             let page = try RMParser.parsePage(makePage(points: place.points))
 
@@ -878,6 +928,8 @@ func rejectsNonFinitePoints() throws {
     #expect(honest.skippedBlocks == 0)
 }
 
+/// Parses canvases of infinite and NaN width and height and expects no paper size and no skipped
+/// block, while the rounded sheet 1620 x 2160 still reads.
 @Test("A canvas of infinite size is no size at all")
 func rejectsNonFiniteCanvas() throws {
     let stroke = makePage()
@@ -892,10 +944,13 @@ func rejectsNonFiniteCanvas() throws {
     let wild: [(width: Double, height: Double)] = [
         (.infinity, .infinity), (.nan, .nan), (820.29, .infinity),
     ]
+
     for canvas in wild {
-        let parsed = try RMParser.parsePage(page(sceneInfoBlock(
-            backgroundVisible: nil, rootDocumentVisible: nil, size: nil, canvas: canvas
-        )))
+        let parsed = try RMParser.parsePage(
+            page(
+                sceneInfoBlock(
+                    backgroundVisible: nil, rootDocumentVisible: nil, size: nil, canvas: canvas
+                )))
         #expect(parsed.paperSize == nil, "\(canvas) is not a sheet, so the page has none")
         // Not counted, and on purpose: the scene info block loses no content
         // when a field of it is refused — the sheet falls back to the
@@ -905,28 +960,35 @@ func rejectsNonFiniteCanvas() throws {
 
     // The rounded sheet beside it still stands: refusing tag 7 must not cost
     // the page the size it does have.
-    let rounded = try RMParser.parsePage(page(sceneInfoBlock(
-        backgroundVisible: nil, rootDocumentVisible: nil,
-        size: (1620, 2160), canvas: (.infinity, .infinity)
-    )))
+    let rounded = try RMParser.parsePage(
+        page(
+            sceneInfoBlock(
+                backgroundVisible: nil, rootDocumentVisible: nil,
+                size: (1620, 2160), canvas: (.infinity, .infinity)
+            )))
     #expect(rounded.paperSize == CGSize(width: 1620, height: 2160))
 }
 
+/// Parses a highlight with a non-finite rectangle and expects no highlights, one skipped block and
+/// no strokes.
 @Test("A highlight rectangle that is not a rectangle takes only its own highlight")
 func rejectsNonFiniteHighlightRectangles() throws {
     // The whole highlight goes rather than the one rectangle: a marker drawn
     // as a run over a line, with a hole where a rectangle was, highlights
     // something the user did not.
-    let page = try RMParser.parsePage(makeHighlightPage(rectangles: [
-        HighlightRect(x: 10, y: 20, width: 100, height: 30),
-        HighlightRect(x: 40, y: .nan, width: 100, height: 30),
-    ]))
+    let page = try RMParser.parsePage(
+        makeHighlightPage(rectangles: [
+            HighlightRect(x: 10, y: 20, width: 100, height: 30),
+            HighlightRect(x: 40, y: .nan, width: 100, height: 30),
+        ]))
 
     #expect(page.highlights.isEmpty)
     #expect(page.skippedBlocks == 1)
     #expect(page.strokes.isEmpty, "the fixture carries no strokes, and none appeared")
 }
 
+/// Parses an image whose vertices include a non-number beside a valid stroke and expects no images,
+/// one skipped block and the stroke still there.
 @Test("An image placed at a vertex that is not a number is a loss, not an erasure")
 func rejectsNonFiniteImageVertices() throws {
     let key: [UInt8] = Array(0..<16)
@@ -957,6 +1019,8 @@ func rejectsNonFiniteImageVertices() throws {
     #expect(page.strokes.count == 1, "the stroke beside it is untouched")
 }
 
+/// Parses a stroke with tool 99 and color 77 and expects it kept, with a nil tool and the black
+/// colour.
 @Test("An unknown tool does not cancel the stroke")
 func toleratesUnknownTool() throws {
     let page = try RMParser.parsePage(makePage(tool: 99, color: 77))
@@ -966,6 +1030,7 @@ func toleratesUnknownTool() throws {
     #expect(stroke.color == .black, "a default colour instead of a crash")
 }
 
+/// Cuts the last ten bytes off a valid page and expects a `ParseError`.
 @Test("A truncated file is not read past its data")
 func rejectsTruncatedFile() {
     let full = makePage()

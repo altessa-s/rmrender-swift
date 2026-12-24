@@ -4,6 +4,7 @@
 
 import CoreGraphics
 import RMMarks
+
 /// The marked blocks of one page as a single picture: the strips stacked
 /// with a rule between them, and where each of them came from.
 ///
@@ -17,6 +18,7 @@ public struct MarkSheet: Sendable {
     /// there, once, for every caller that stacks pictures.
     public typealias Strip = MarkStrip
 
+    /// The picture of every block, stacked.
     public let picture: CGImage
     /// In the order the blocks were given.
     public let strips: [Strip]
@@ -25,6 +27,7 @@ public struct MarkSheet: Sendable {
     /// one sheet, and for one that answers with words and no places.
     public let pieces: [CGImage]
 
+    /// Creates a sheet from the stacked `picture`, its `strips` and the blocks' own `pieces`.
     public init(picture: CGImage, strips: [Strip], pieces: [CGImage] = []) {
         self.picture = picture
         self.strips = strips

@@ -3,9 +3,11 @@
 import CoreGraphics
 import Foundation
 import PDFKit
-@testable import RMRender
 import Testing
 
+@testable import RMRender
+
+/// Base64 PDFs with cross-reference streams that the reader has to accept.
 private let validXRefs: [String] = [
     // xref_stream
     """
@@ -229,6 +231,7 @@ private let validXRefs: [String] = [
     """,
 ]
 
+/// Base64 PDFs with cross-reference streams that the reader has to refuse.
 private let invalidXRefs: [String] = [
     // xref_truncated
     """
@@ -335,22 +338,30 @@ private let invalidXRefs: [String] = [
     """,
 ]
 
+/// Takes a two-page file built with cross-reference streams, predictors and packed objects,
+/// overlays it and expects the original bytes as the prefix and two pages to both the reader and
+/// CoreGraphics.
 @Test("Xref streams, predictors and packed objects survive consecutive revisions", arguments: validXRefs)
 func xrefStreamRevisions(_ encoded: String) throws {
     let bytes = try #require(Data(base64Encoded: encoded, options: .ignoreUnknownCharacters))
     #expect(try PDFFile(bytes: bytes).pages().count == 2)
     let source = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     let target = source.appendingPathExtension("out")
+
     defer {
         try? FileManager.default.removeItem(at: source)
         try? FileManager.default.removeItem(at: target)
     }
+
     try bytes.write(to: source)
+
     for _ in 0..<2 {
         let before = try Data(contentsOf: source)
-        try PDFOverlayWriter().write(original: source, overlays: [
-            .init(pageIndex: 0, content: Data("0 g 20 20 10 10 re f".utf8), states: []),
-        ], to: target)
+        try PDFOverlayWriter().write(
+            original: source,
+            overlays: [
+                .init(pageIndex: 0, content: Data("0 g 20 20 10 10 re f".utf8), states: [])
+            ], to: target)
         #expect(try Data(contentsOf: target).starts(with: before))
         #expect(try PDFFile(url: target).pages().count == 2)
         let provider = try #require(CGDataProvider(url: target as CFURL))
@@ -359,32 +370,41 @@ func xrefStreamRevisions(_ encoded: String) throws {
     }
 }
 
+/// Reads each damaged variant of that file, with a bad predictor, length or packed index, and
+/// expects `pages()` to throw `PDFReadError`.
 @Test("Malformed xref predictors, lengths and packed indices are refused", arguments: invalidXRefs)
 func malformedXRefStreams(_ encoded: String) throws {
     let bytes = try #require(Data(base64Encoded: encoded, options: .ignoreUnknownCharacters))
     #expect(throws: PDFReadError.self) { try PDFFile(bytes: bytes).pages() }
 }
 
+/// Remaps the pages of the packed file and expects two pages, one link annotation, and the outline
+/// entry's destination to point at the second page's object.
 @Test("Fresh navigation maps links and outline destinations after page reordering")
 func freshNavigationMapping() throws {
     let bytes = try #require(Data(base64Encoded: validXRefs[0], options: .ignoreUnknownCharacters))
     let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+
     defer { try? FileManager.default.removeItem(at: url) }
+
     try bytes.write(to: url)
     let provider = try #require(CGDataProvider(data: bytes as CFData))
     let document = try #require(CGPDFDocument(provider))
     let sheet = CGSize(width: 200, height: 300)
-    let navigation = try PDFNavigation(original: url, document: document,
-                                       mapping: [(1, true, sheet), (0, true, sheet)])
+    let navigation = try PDFNavigation(
+        original: url, document: document,
+        mapping: [(1, true, sheet), (0, true, sheet)])
     let data = NSMutableData()
     let consumer = try #require(CGDataConsumer(data: data))
     var box = CGRect(origin: .zero, size: sheet)
     let context = try #require(CGContext(consumer: consumer, mediaBox: &box, nil))
+
     for page in 0..<2 {
         context.beginPDFPage(nil)
         navigation.draw(page: page, in: context)
         context.endPDFPage()
     }
+
     navigation.finish(in: context)
     context.closePDF()
     let output = try PDFFile(bytes: data as Data)
@@ -399,6 +419,9 @@ func freshNavigationMapping() throws {
     #expect(destination.first == .reference(number: pages[1].number, generation: 0))
 }
 
+/// Maps a two-page file with a local link and named destination through a reordering, a removal and
+/// a rotation and expects the link on page 2, the destination at (25, 200), none left when removed,
+/// and (200, 175) when rotated.
 @Test("Fresh local links follow reordered pages and omit removed destinations")
 func freshLocalNavigation() throws {
     let original = NSMutableData()
@@ -413,7 +436,9 @@ func freshLocalNavigation() throws {
     context.endPDFPage()
     context.closePDF()
     let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+
     defer { try? FileManager.default.removeItem(at: url) }
+
     try (original as Data).write(to: url)
     let provider = try #require(CGDataProvider(data: original))
     let source = try #require(CGPDFDocument(provider))
@@ -431,13 +456,16 @@ func freshLocalNavigation() throws {
     try rotatedBytes.write(to: url)
     let rotatedProvider = try #require(CGDataProvider(data: rotatedBytes as CFData))
     let rotatedSource = try #require(CGPDFDocument(rotatedProvider))
-    let rotatedNavigation = try PDFNavigation(original: url, document: rotatedSource,
-                                             mapping: [(0, true, size), (1, true, CGSize(width: 300, height: 200))])
+    let rotatedNavigation = try PDFNavigation(
+        original: url, document: rotatedSource,
+        mapping: [(0, true, size), (1, true, CGSize(width: 300, height: 200))])
     let point = try #require(rotatedNavigation.destinations[1]?.first?.1)
     #expect(abs(point.x - 200) < 0.0001)
     #expect(abs(point.y - 175) < 0.0001)
 }
 
+/// Decodes a three-byte deflated stream with parameters of the wrong type, a real predictor, zero
+/// columns, 16 bits per component and with damaged data and expects `PDFReadError` each time.
 @Test("Stream decoding rejects malformed parameters and damaged compressed data")
 func invalidStreamParameters() throws {
     let bytes = PDFWriter.flate(Data([1, 2, 3]))
@@ -447,6 +475,7 @@ func invalidStreamParameters() throws {
         .dictionary(["Predictor": .integer(12), "Columns": .integer(0)]),
         .dictionary(["Predictor": .integer(12), "BitsPerComponent": .integer(16)]),
     ]
+
     for params in options {
         #expect(throws: PDFReadError.self) {
             try PDFStreamCodec.decode(["Filter": .name("FlateDecode"), "DecodeParms": params], bytes)
@@ -457,21 +486,55 @@ func invalidStreamParameters() throws {
     }
 }
 
+/// Reads one object stream from eight concurrent threads against a budget of 1 and expects each
+/// to get the same data and the state to count one decode.
 @Test("Concurrent readers share one decode and its budget charge")
 func concurrentObjectStreamUsesOneDecode() {
     let state = PDFDecodeState(budget: 1)
-    DispatchQueue.concurrentPerform(iterations: 8) { _ in
-        do {
-            let stream = try state.objectStream(1) {
-                // Keep the first read in flight while the other readers request the same stream.
-                Thread.sleep(forTimeInterval: 0.05)
-                let data = try state.decode([:], Data([42]))
-                return PDFObjectStream(data: data, first: 0, entries: [])
-            }
-            #expect(stream.data == Data([42]))
-        } catch {
-            Issue.record("A shared read failed: \(error)")
+    let readers = 8
+    // Every reader signals before it asks for the stream, and the one that
+    // loads it waits for all of them: every reader has started before the
+    // load completes. Threads of their own rather than `concurrentPerform`,
+    // whose pool may run fewer than eight at once and would leave the loader
+    // waiting for a reader that never starts.
+    let arrived = DispatchSemaphore(value: 0)
+    let done = DispatchGroup()
+
+    for _ in 0..<readers {
+        done.enter()
+        Thread {
+            defer { done.leave() }
+
+            readSharedStream(state, arrived: arrived, readers: readers)
         }
+        .start()
     }
+
+    done.wait()
     #expect(state.decodes == 1)
+}
+
+/// One reader of `concurrentObjectStreamUsesOneDecode`: signals `arrived`,
+/// then asks `state` for stream 1, and if it is the one to load it, holds the
+/// load until all `readers` have signalled — or for ten seconds at most, after
+/// which the missing readers are recorded as an issue and the load goes on.
+private func readSharedStream(_ state: PDFDecodeState, arrived: DispatchSemaphore, readers: Int) {
+    arrived.signal()
+
+    do {
+        let stream = try state.objectStream(1) {
+            for _ in 0..<readers {
+                guard arrived.wait(timeout: .now() + 10) == .success else {
+                    Issue.record("not every reader started before the load")
+                    break
+                }
+            }
+
+            let data = try state.decode([:], Data([42]))
+            return PDFObjectStream(data: data, first: 0, entries: [])
+        }
+        #expect(stream.data == Data([42]))
+    } catch {
+        Issue.record("A shared read failed: \(error)")
+    }
 }

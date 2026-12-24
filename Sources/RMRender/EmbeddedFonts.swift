@@ -4,8 +4,8 @@
 
 import CoreText
 import Foundation
-import RMMarks
 import RMLines
+import RMMarks
 import Synchronization
 
 /// The typefaces typed text is set in.
@@ -110,12 +110,19 @@ enum EmbeddedFonts {
     /// cannot be right for Latin and wrong for Hangul at once, so if a file
     /// ever sets a script differently, only a key of its own can correct it.
     enum NotoScript: String, CaseIterable {
+        /// Latin, and any script the tablet's text key does not name apart.
         case general
+        /// Hebrew.
         case hebrew
+        /// Devanagari.
         case devanagari
+        /// Arabic.
         case arabic
+        /// Korean.
         case korean
+        /// Japanese.
         case japanese
+        /// Thai.
         case thai
 
         /// The script of one character. Hebrew is its own block plus the
@@ -141,6 +148,7 @@ enum EmbeddedFonts {
         }
     }
 
+    /// The Noto cut that stands in for `face` in `script`, as resource, fallback and tablet names.
     static func nonLatinCut(
         face: TypeFace,
         bold: Bool,
@@ -154,20 +162,24 @@ enum EmbeddedFonts {
             case (_, true, _): ("NotoSans-Bold", "Helvetica-Bold", "NotoSans-Bold")
             case (_, false, _): ("NotoSans-Regular", "Helvetica", "NotoSans-Regular")
             }
+
         guard script != .general else { return cut }
+
         // The file stays the Noto cut — these scripts arrive through the
         // cascade — and only the key changes, because only the width does. The
         // names are the ones the tablet's own exports put in `/BaseFont`,
         // which is what the stretch table is keyed by.
-        let family = switch script {
-        case .hebrew: "NotoSansHebrew-"
-        case .devanagari: "NotoSansDevanagari-"
-        case .arabic: "NotoSansArabic-"
-        case .korean: "NotoSansKR-"
-        case .japanese: "NotoSansJP-"
-        case .thai: "NotoSansThaiLooped-"
-        case .general: ""
-        }
+        let family =
+            switch script {
+            case .hebrew: "NotoSansHebrew-"
+            case .devanagari: "NotoSansDevanagari-"
+            case .arabic: "NotoSansArabic-"
+            case .korean: "NotoSansKR-"
+            case .japanese: "NotoSansJP-"
+            case .thai: "NotoSansThaiLooped-"
+            case .general: ""
+            }
+
         return (
             cut.resource,
             cut.fallback,
@@ -208,7 +220,8 @@ enum EmbeddedFonts {
         // the weight — Hebrew and Thai read 0.975 of the tablet's Light at
         // 400 — and Devanagari takes it on the plain heading as well.
         let lightDevanagari = script == .devanagari && size >= 64 && !bold
-        let lightWeighted = (light || lightDevanagari)
+        let lightWeighted =
+            (light || lightDevanagari)
             && [.hebrew, .thai, .arabic, .devanagari].contains(script)
         let cascadeWeight: Double = bold ? 700 : (face == .sansMedium ? 500 : (lightWeighted ? 300 : 400))
         return font(
@@ -226,9 +239,13 @@ enum EmbeddedFonts {
     /// substitutes for, and the variable-font weight that file needs (the
     /// static cuts carry none).
     struct Cut {
+        /// The name of the bundled font file, without extension.
         let resource: String
+        /// The system face used when the file is missing.
         let fallback: String
+        /// The name the tablet's exports give the face.
         let tablet: String
+        /// The variable-font weight the file needs, or `nil` for a static cut.
         let weight: Double?
 
         /// Positional on purpose: the table below states twelve of these, and
@@ -322,6 +339,7 @@ enum EmbeddedFonts {
         "NotoSansThaiLooped-Variable",
     ]
 
+    /// Builds a font from a bundled file at `size`, stretched by `width`, with an optional weight, slant and fallback cascade.
     private static func font(
         resource: String,
         fallback: String,
@@ -337,6 +355,7 @@ enum EmbeddedFonts {
         // the same matrix — a shear moves no advance, so the widths the
         // layout measures are the upright ones.
         var matrix = CGAffineTransform(a: width, b: 0, c: slant, d: 1, tx: 0, ty: 0)
+
         guard var descriptor = descriptor(for: resource) else {
             // The resource is missing — a broken build rather than anything
             // the user did. A system face is wrong in the details and right in
@@ -345,31 +364,38 @@ enum EmbeddedFonts {
             RMRenderLog.pageError("render: the embedded font \(resource) is missing")
             return CTFontCreateWithName(fallback as CFString, size, &matrix)
         }
+
         if let weight {
             // Pin the weight axis of a variable file: left unpinned it answers
             // with its default instance whatever weight was asked for.
             descriptor = CTFontDescriptorCreateCopyWithVariation(
-                descriptor, 0x77676874 as CFNumber, weight  // 'wght'
+                descriptor, 0x7767_6874 as CFNumber, weight  // 'wght'
             )
         }
+
         if !cascade.isEmpty {
             let descriptors = cascade.compactMap { resource -> CTFontDescriptor? in
+
                 guard let base = self.descriptor(for: resource) else { return nil }
+
                 // Pin the weight axis: the cascade files are variable, and
                 // unpinned they answer with the default instance whatever
                 // weight is asked for.
                 return CTFontDescriptorCreateCopyWithVariation(
-                    base, 0x77676874 as CFNumber, cascadeWeight  // 'wght'
+                    base, 0x7767_6874 as CFNumber, cascadeWeight  // 'wght'
                 )
             }
+
             if descriptors.count != cascade.count {
                 RMRenderLog.pageError("render: a cascade font is missing from the bundle")
             }
+
             descriptor = CTFontDescriptorCreateCopyWithAttributes(
                 descriptor,
                 [kCTFontCascadeListAttribute: descriptors] as CFDictionary
             )
         }
+
         return CTFontCreateWithFontDescriptor(descriptor, size, &matrix)
     }
 
@@ -385,14 +411,18 @@ enum EmbeddedFonts {
         Bundle.module.url(forResource: resource, withExtension: "ttf", subdirectory: "Fonts") != nil
     }
 
+    /// The cached descriptor of the bundled font `resource`, or `nil` if the file is missing or unreadable.
     private static func descriptor(for resource: String) -> CTFontDescriptor? {
         cache.withLock { cached in
+
             if let descriptor = cached[resource] { return descriptor }
-            guard let url = Bundle.module.url(
-                forResource: resource,
-                withExtension: "ttf",
-                subdirectory: "Fonts"
-            ),
+
+            guard
+                let url = Bundle.module.url(
+                    forResource: resource,
+                    withExtension: "ttf",
+                    subdirectory: "Fonts"
+                ),
                 let descriptors = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL)
                     as? [CTFontDescriptor],
                 let first = descriptors.first

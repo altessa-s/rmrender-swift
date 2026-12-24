@@ -4,8 +4,8 @@
 
 import CoreGraphics
 import Foundation
-import RMMarks
 import RMLines
+import RMMarks
 import Synchronization
 
 /// Where a stroke lands on a page of an imported PDF.
@@ -88,16 +88,23 @@ public struct AnnotatedPDFRenderer: Sendable {
     /// to draw them — for tests of the drawing without the bytes.
     private let spooling: PageSpool.Configuration?
 
+    /// Creates a renderer that fetches pages from `blobs`.
     public init(blobs: any PageBlobs) {
         self.init(blobs: blobs, nativeRunPages: Self.nativeRunPages)
     }
 
+    /// Creates a renderer with an explicit native run length and spooling setup, for tests.
     init(blobs: any PageBlobs, nativeRunPages: Int, spooling: PageSpool.Configuration? = .standard) {
         self.blobs = blobs
         self.nativeRunPages = max(nativeRunPages, 1)
         self.spooling = spooling
     }
 
+    // The render's steps in their order — the download, the page checks, the
+    // walk, the assets, the staged output — each handing the next what it
+    // needs; cut apart, every helper would take most of the fifteen
+    // parameters it takes.
+    // swiftlint:disable function_body_length
     /// The document's pages, each the original page with its marks over it,
     /// written into `output`.
     ///
@@ -210,6 +217,7 @@ public struct AnnotatedPDFRenderer: Sendable {
         guard let originalEntry = index.file(withExtension: "pdf") else {
             throw RenderError.malformedPage("an annotated document without its PDF")
         }
+
         // A size of zero would make the bar meaningless rather than wrong: a
         // record without one is a record we do not trust, and one unit is
         // enough to keep the arithmetic honest.
@@ -222,10 +230,11 @@ public struct AnnotatedPDFRenderer: Sendable {
             onProgress(completed, max(total, originalBytes))
         }
         var releasedDownload = false
+
         defer { if !releasedDownload { downloaded.removeIfTemporary() } }
 
         guard let provider = CGDataProvider(url: downloaded.url as CFURL),
-              let original = CGPDFDocument(provider)
+            let original = CGPDFDocument(provider)
         else {
             throw RenderError.malformedPage("the document's PDF does not open")
         }
@@ -234,14 +243,17 @@ public struct AnnotatedPDFRenderer: Sendable {
 
         for position in 0..<original.numberOfPages {
             guard let page = original.page(at: position + 1), let dictionary = page.dictionary else { continue }
+
             var object: CGPDFObjectRef?
             if CGPDFDictionaryGetObject(dictionary, "UserUnit", &object) {
                 var unit: CGPDFReal = 0
+
                 guard CGPDFDictionaryGetNumber(dictionary, "UserUnit", &unit), unit == 1 else {
                     throw RenderError.unsupportedFormat("non-default PDF UserUnit")
                 }
             }
         }
+
         let resolved = try await pageOrder(
             index: index, original: original, owner: documentID, maximumPages: maximumPages
         )
@@ -279,6 +291,7 @@ public struct AnnotatedPDFRenderer: Sendable {
             channel: "annotated"
         )
         let holes = PageAssets.holes(in: marked.map(\.imageFiles), available: Set(images.keys))
+
         if holes.pages > 0 { onMissingImages(holes.pages, holes.images) }
 
         // Everything from here on is drawing, and drawing is the long part of
@@ -309,24 +322,29 @@ public struct AnnotatedPDFRenderer: Sendable {
             // outline, which redrawing loses — and it refuses more often
             // than not, because it only knows how to put marks onto pages
             // that are already there.
-            if allowOverlay, try await overlay(
-                order: order, pages: pages, original: source, certified: certified, images: images,
-                placeholders: placeholders, missedArePlaceholders: unfetchedPages == .placeholder,
-                to: staged.url, marks: marks
-            ) {
+            if allowOverlay,
+                try await overlay(
+                    order: order, pages: pages, original: source, certified: certified, images: images,
+                    placeholders: placeholders, missedArePlaceholders: unfetchedPages == .placeholder,
+                    to: staged.url, marks: marks
+                )
+            {
                 return true
             }
+
             if certified {
                 guard !refuseCertified else {
                     throw RenderError.unsupportedFormat(
                         "a certified PDF (/Perms) whose certification a fresh export would drop"
                     )
                 }
+
                 RMRenderLog.pageError(
                     "annotated: \(documentID) is a certified PDF — drawn afresh, without its certification"
                 )
                 onCertificationDropped()
             }
+
             // An overlay that declined part of the way through may have
             // missed pages the redraw now reads afresh: what counts is
             // what the document that goes out lacks.
@@ -344,8 +362,11 @@ public struct AnnotatedPDFRenderer: Sendable {
         downloaded.removeIfTemporary()
         releasedDownload = true
         try staged.install(at: output)
+
         if overlaid { onProgress(total, total) }
+
         let lost = unfetched.union(missed.positions)
+
         if !lost.isEmpty {
             RMRenderLog.pageError(
                 """
@@ -357,17 +378,22 @@ public struct AnnotatedPDFRenderer: Sendable {
             onUnfetched(lost.count)
         }
     }
+    // swiftlint:enable function_body_length
 
     /// Positions of pages, gathered from the tasks a drawing runs in.
     private final class PageLedger: Sendable {
+        /// The positions recorded so far, behind a lock.
         private let held = Mutex<Set<Int>>([])
 
+        /// A snapshot of the positions recorded.
         var positions: Set<Int> { held.withLock { $0 } }
 
+        /// Records `position`.
         func insert(_ position: Int) {
             _ = held.withLock { $0.insert(position) }
         }
 
+        /// Forgets every recorded position.
         func clear() {
             held.withLock { $0.removeAll() }
         }
@@ -379,6 +405,7 @@ public struct AnnotatedPDFRenderer: Sendable {
     static func isCertified(_ document: CGPDFDocument) -> Bool {
         var permissions: CGPDFObjectRef?
         guard let catalog = document.catalog else { return false }
+
         return CGPDFDictionaryGetObject(catalog, "Perms", &permissions)
     }
 
@@ -407,21 +434,25 @@ public struct AnnotatedPDFRenderer: Sendable {
         onPageDrawn: (Int) -> Void
     ) async throws {
         guard let provider = CGDataProvider(url: original as CFURL),
-              let document = CGPDFDocument(provider)
+            let document = CGPDFDocument(provider)
         else {
             throw RenderError.malformedPage("the document's PDF does not open")
         }
+
         let sink = try PDFSink(url: output)
         // The box here is a default only: every page overrides its own,
         // because one document can mix formats — see `AnnotationGeometry`.
         var mediaBox = CGRect(origin: .zero, size: pages.first?.sheet ?? PaperSize.a4.points())
         let info = PDFDocumentInfo.dictionary(author: author)
-        guard let consumer = sink.consumer(), let context = CGContext(consumer: consumer, mediaBox: &mediaBox, info) else {
+
+        guard let consumer = sink.consumer(), let context = CGContext(consumer: consumer, mediaBox: &mediaBox, info)
+        else {
             throw RenderError.pdfContextUnavailable
         }
 
-        let navigation = try PDFNavigation(original: original, document: document,
-                                           mapping: pages.map { ($0.redir, $0.marks?.rootDocumentVisible != false, $0.sheet) })
+        let navigation = try PDFNavigation(
+            original: original, document: document,
+            mapping: pages.map { ($0.redir, $0.marks?.rootDocumentVisible != false, $0.sheet) })
         let drawing = PageRenderer.PageImages(decoded: images)
         // The ink of a page is written where its marks are parsed, beside the
         // drawing, and appended once the document is closed — see
@@ -430,11 +461,13 @@ public struct AnnotatedPDFRenderer: Sendable {
         try await RenderWork.boundedConcurrentForEach(
             Array(pages.indices), limit: RenderWork.inkConcurrency
         ) { position -> (marks: PreparedMarks?, placeholder: Bool) in
+
             // A page with no marks has nothing to fetch; one whose marks did
             // not arrive comes back as `nil` too, and is drawn without them
             // — or with the label over it.
             guard pages[position].marks != nil else { return (nil, placeholders.contains(position)) }
             guard let marks = try await marks(position) else { return (nil, missedArePlaceholders) }
+
             return (PreparedMarks(marks, sheet: pages[position].sheet), false)
         } consume: { done, drawn in
             // The drawing itself does not suspend, so it is not interruptible
@@ -457,7 +490,9 @@ public struct AnnotatedPDFRenderer: Sendable {
                 masks: update.masks,
                 placeholder: drawn.placeholder
             )
+
             if let ink = prepared?.ink { try update.append(ink, page: done) }
+
             onPageDrawn(done + 1)
         }
         navigation.finish(in: context)
@@ -470,11 +505,13 @@ public struct AnnotatedPDFRenderer: Sendable {
     /// the rest: the ink of a redrawn page is written apart, beside the
     /// drawing, as a notebook's is (`PageRenderer.PDFPages`).
     private struct PreparedMarks: Sendable {
+        /// The parsed page.
         let marks: RMPage
         /// Where CoreGraphics' strokes end and the written ink begins.
         let split: Int
         /// Whether the highlights are written with the ink.
         let highlights: Bool
+        /// The page's ink, written apart, or `nil` where it is drawn with the rest.
         let ink: PreparedInk?
 
         /// The marks on a sheet of `size`, under the transform `drawPage`
@@ -507,6 +544,7 @@ public struct AnnotatedPDFRenderer: Sendable {
     /// it does not hang on who built the list.
     static func originalPage(_ redir: Int?, in document: CGPDFDocument) -> CGPDFPage? {
         guard let redir, redir >= 0, redir < document.numberOfPages else { return nil }
+
         return document.page(at: redir + 1)
     }
 
@@ -554,20 +592,25 @@ public struct AnnotatedPDFRenderer: Sendable {
         let units = AnnotationGeometry.units(of: size)
         // The typed text laid out once, for the measuring and the drawing.
         let geometry = marks?.text.map { TextGeometry($0, pageSize: units) }
-        let bounds = marks.map {
-            PageRenderer.contentBounds(of: $0, pageSize: units, edge: Self.markEdge, geometry: geometry)
-        }
+        let bounds =
+            marks.map {
+                PageRenderer.contentBounds(of: $0, pageSize: units, edge: Self.markEdge, geometry: geometry)
+            }
             ?? CGRect(origin: .zero, size: units)
         let box = AnnotationGeometry.box(bounds, on: sheet)
 
         let placement = source.map { sourceTransform($0, onto: sheet) }
         let crop = source.flatMap { page -> CGRect? in
+
             guard marks?.rootDocumentVisible != false,
-                  page.getBoxRect(.cropBox) != page.getBoxRect(.mediaBox),
-                  let placement else { return nil }
+                page.getBoxRect(.cropBox) != page.getBoxRect(.mediaBox),
+                let placement
+            else { return nil }
+
             return page.getBoxRect(.cropBox).applying(placement)
         }
         context.beginPDFPage(pageInfo(mediaBox: box, artBox: sheet, cropBox: crop))
+
         // Nothing is translated, and that is the point worth stating: a media
         // box beginning left of zero moves the page's edges, not its
         // coordinates. Drawing goes on at the same numbers throughout, and
@@ -588,6 +631,7 @@ public struct AnnotatedPDFRenderer: Sendable {
             context.drawPDFPage(source)
             context.restoreGState()
         }
+
         if let marks {
             context.saveGState()
             context.scaleBy(x: Calibration.pointsPerUnit, y: Calibration.pointsPerUnit)
@@ -597,11 +641,14 @@ public struct AnnotatedPDFRenderer: Sendable {
             )
             context.restoreGState()
         }
+
         if placeholder { UnfetchedPlaceholder.draw(on: sheet, in: context) }
+
         navigation?(context)
         context.endPDFPage()
     }
 
+    /// The transform that fits `source`'s media box onto `sheet`.
     static func sourceTransform(_ source: CGPDFPage, onto sheet: CGRect) -> CGAffineTransform {
         let media = source.getBoxRect(.mediaBox)
         return CGAffineTransform(translationX: sheet.midX, y: sheet.midY)
@@ -663,6 +710,7 @@ public struct AnnotatedPDFRenderer: Sendable {
         let entry: DocumentFile?
         /// `nil` where the page carries no marks that could be read.
         let marks: Marks?
+        /// The size of the sheet the page is drawn on.
         let sheet: CGSize
     }
 
@@ -670,10 +718,12 @@ public struct AnnotatedPDFRenderer: Sendable {
     /// whether they hide the original, whether there is anything to write at
     /// all, and which attachments they show.
     private struct MarkSummary: Sendable {
+        /// Whether the original document shows through under the marks.
         let rootDocumentVisible: Bool
         /// Strokes, a highlight, an image or typed text — a page the tablet
         /// merely opened carries an empty `.rm` and nothing to write.
         let hasContent: Bool
+        /// The names of the attached image files the marks show.
         let imageFiles: [String]
         /// Whether they set any typed text: what decides which pages share a
         /// native drawing (`overlayUnits`). A text block of nothing but
@@ -681,9 +731,11 @@ public struct AnnotatedPDFRenderer: Sendable {
         /// sets no letter, embeds no face, and does not count.
         let setsType: Bool
 
+        /// Summarises `marks`.
         init(_ marks: RMPage) {
             rootDocumentVisible = marks.rootDocumentVisible
-            hasContent = !marks.strokes.isEmpty || !marks.highlights.isEmpty || !marks.images.isEmpty
+            hasContent =
+                !marks.strokes.isEmpty || !marks.highlights.isEmpty || !marks.images.isEmpty
                 || marks.text != nil
             imageFiles = marks.images.map(\.file)
             setsType = marks.text?.lines.contains { $0.contains { !$0.isWhitespace } } ?? false
@@ -710,7 +762,9 @@ public struct AnnotatedPDFRenderer: Sendable {
         guard sheet.marks != nil, let entry = sheet.entry else {
             throw RenderError.malformedPage("page \(position) was measured without marks")
         }
+
         let data: Data
+
         do {
             if let kept = spool?.data(at: position) {
                 data = kept
@@ -721,12 +775,15 @@ public struct AnnotatedPDFRenderer: Sendable {
             RMRenderLog.pageError(
                 "annotated: marks on page \(position) did not arrive to be drawn: \(String(describing: error))"
             )
+
             if unfetchedPages == .strict {
                 throw PageFetchError(page: position, pageID: entry.fileBaseName, underlying: error)
             }
+
             missed.insert(position)
             return nil
         }
+
         do {
             return try await parse(data)
         } catch let error as CancellationError {
@@ -767,11 +824,13 @@ public struct AnnotatedPDFRenderer: Sendable {
     ) async throws -> Bool {
         guard let file = try? PDFFile(url: original) else { return false }
         guard let originalPages = try? file.pages(), originalPages.count == order.count else { return false }
+
         // Page *n* of the document must be page *n* of the file: that is what
         // makes writing onto the original the same document the tablet shows.
         for (position, page) in order.enumerated() where page.redir != position {
             return false
         }
+
         // A page whose source the user hid cannot be done by appending: the
         // original page would stay visible under the marks. The redraw path
         // knows how to leave it out. Text, images and erased strokes use a
@@ -782,12 +841,17 @@ public struct AnnotatedPDFRenderer: Sendable {
         // can write onto — decided before a page is drawn, so that a refusal
         // costs nothing and the drawing below can go straight to the file.
         var marked: [Int] = []
+
         for (position, sheet) in pages.enumerated() {
             guard sheet.marks?.hasContent == true || placeholders.contains(position) else { continue }
+
             let original = originalPages[position]
+
             guard original.mediaBox != nil, original.rotation.isMultiple(of: 90) else { return false }
+
             marked.append(position)
         }
+
         // A document whose pages carry no marks at all — the tablet writes an
         // empty `.rm` for a page merely opened — is its own original, and the
         // best thing to do with it is nothing. Redrawing it would re-encode
@@ -797,6 +861,7 @@ public struct AnnotatedPDFRenderer: Sendable {
             RMRenderLog.pageDebug("annotated: no marks on any page — the original goes out as it is")
             return true
         }
+
         if certified {
             RMRenderLog.pageDebug("annotated: overlay declined — the original is certified")
             return false
@@ -825,10 +890,12 @@ public struct AnnotatedPDFRenderer: Sendable {
         let units = Self.overlayUnits(marked, runPages: nativeRunPages) { position in
             placeholders.contains(position) || pages[position].marks?.setsType == true
         }
+
         do {
             try await PDFOverlayWriter().writeConcurrently(
                 file: file, pages: originalPages, original: original, units: units, to: output
             ) { unit in
+
                 do {
                     // A page alone is drawn as it always was, into a PDF of
                     // its own held in memory: only a run has a document to
@@ -836,6 +903,7 @@ public struct AnnotatedPDFRenderer: Sendable {
                     let batch = unit.count > 1 ? NativeBatch() : nil
                     var overlays: [PDFOverlayWriter.Overlay] = []
                     var drawingPages: [Int?] = []
+
                     for position in unit {
                         // Marks that did not arrive leave the page as the
                         // original has it: an overlay that draws nothing,
@@ -855,6 +923,7 @@ public struct AnnotatedPDFRenderer: Sendable {
                         overlays.append(made.overlay)
                         drawingPages.append(made.drawingPage)
                     }
+
                     return PDFOverlayWriter.OverlayBatch(
                         overlays: overlays, drawingPages: drawingPages, drawing: try batch?.finish()
                     )
@@ -875,6 +944,7 @@ public struct AnnotatedPDFRenderer: Sendable {
             RMRenderLog.pageError("annotated: overlay declined — \(String(describing: error))")
             return false
         }
+
         RMRenderLog.pageDebug("annotated: marks appended to the original, \(marked.count) pages")
         return true
     }
@@ -906,9 +976,11 @@ public struct AnnotatedPDFRenderer: Sendable {
         guard let box = original.mediaBox else {
             throw PDFReadError.malformed("an overlay for page \(position), which has no box")
         }
+
         let rotated = !original.rotation.isMultiple(of: 360)
         let drawingBox = rotated ? CGRect(origin: .zero, size: sheet) : box
-        let built = !placeholder && marks.text == nil && marks.images.isEmpty
+        let built =
+            !placeholder && marks.text == nil && marks.images.isEmpty
             ? MarkContentStream.build(marks, mediaBox: drawingBox) : nil
         // Measured once, for the box and for the drawing alike, with the typed
         // text laid out once for both.
@@ -920,27 +992,33 @@ public struct AnnotatedPDFRenderer: Sendable {
         var drawingPage: Int?
         var ink: InkForm?
         var content: Data
+
         if let built {
             content = built.content
         } else if placeholder {
             drawingPage = try batch?.page(mediaBox: grown, ink: nil) { context, _ in
                 UnfetchedPlaceholder.draw(on: drawingBox, in: context)
             }?.number
+
             if drawingPage == nil { native = try UnfetchedPlaceholder.form(drawingBox: drawingBox, mediaBox: grown) }
+
             content = Data("q /RMNative Do Q\n".utf8)
         } else {
             let shares = try Self.nativeShares(
                 marks, drawingBox: drawingBox, mediaBox: grown, units: units, bounds: bounds, geometry: geometry,
                 images: images, batch: batch
             )
+
             if batch != nil, shares.pdf != nil {
                 RMRenderLog.pageDebug("annotated: page \(position) drawn alone — a mask it shares would change size")
             }
+
             native = shares.pdf
             drawingPage = shares.drawingPage
             ink = shares.ink
             content = InkForm.content(native: native != nil || drawingPage != nil, ink: ink != nil)
         }
+
         if rotated {
             // Marks use the displayed page's frame. The appended Form uses
             // the original page's frame and keeps its /Rotate unchanged.
@@ -953,6 +1031,7 @@ public struct AnnotatedPDFRenderer: Sendable {
             content = Data("q \(matrix) cm\n".utf8) + content + Data("\nQ\n".utf8)
             grown = grown.applying(placement)
         }
+
         let unchangedBox = zip(
             [grown.minX, grown.minY, grown.maxX, grown.maxY],
             [box.minX, box.minY, box.maxX, box.maxY]
@@ -1014,11 +1093,15 @@ public struct AnnotatedPDFRenderer: Sendable {
         let runPages = max(runPages, 1)
         var units: [[Int]] = []
         var start = marked.startIndex
+
         while start < marked.endIndex {
             let window = marked[start] / runPages
             var end = start
+
             while end < marked.endIndex, marked[end] / runPages == window { end += 1 }
+
             let pages = marked[start..<end]
+
             if let first = pages.firstIndex(where: setsType), let last = pages.lastIndex(where: setsType) {
                 units += pages[..<first].map { [$0] }
                 units.append(Array(pages[first...last]))
@@ -1026,8 +1109,10 @@ public struct AnnotatedPDFRenderer: Sendable {
             } else {
                 units += pages.map { [$0] }
             }
+
             start = end
         }
+
         return units
     }
 
@@ -1041,6 +1126,7 @@ public struct AnnotatedPDFRenderer: Sendable {
         let pdf: Data?
         /// The page of the run's PDF that is CoreGraphics' share (`NativeBatch`).
         let drawingPage: Int?
+        /// The ink that is written apart from the drawing, or `nil` where there is none.
         let ink: InkForm?
     }
 
@@ -1067,7 +1153,8 @@ public struct AnnotatedPDFRenderer: Sendable {
         writesInk: Bool = true
     ) throws -> NativeShares {
         let place = nativePlacement(drawingBox)
-        let written = writesInk
+        let written =
+            writesInk
             ? PageRenderer.writtenInk(
                 of: marks, pageSize: units, geometry: geometry, highlightsAlone: true, box: mediaBox, place: place
             )
@@ -1079,6 +1166,7 @@ public struct AnnotatedPDFRenderer: Sendable {
                 inkSplit: written.split, writtenHighlights: written.highlights, masks: masks
             )
         }
+
         guard coreGraphicsPaints(marks, split: written.split, writtenHighlights: written.highlights) else {
             // A page of its own as far as its masks go, as it would have been
             // in a PDF of its own: CoreGraphics drew none of them on it.
@@ -1086,17 +1174,24 @@ public struct AnnotatedPDFRenderer: Sendable {
                 pdf: nil, drawingPage: nil, ink: written.ink.map { InkForm($0, box: mediaBox, masks: InkMaskLedger()) }
             )
         }
+
         if let batch, let page = try batch.page(mediaBox: mediaBox, ink: written.ink, draw: { draw($0, masks: $1) }) {
             return NativeShares(pdf: nil, drawingPage: page.number, ink: page.ink)
         }
+
         let masks = InkMaskLedger()
+
         guard let data = CFDataCreateMutable(nil, 0) else { throw RenderError.pdfContextUnavailable }
+
         let sink = PDFSink(data: data)
         var media = mediaBox
+
         guard let consumer = sink.consumer(),
-              let context = CGContext(consumer: consumer, mediaBox: &media, nil) else {
+            let context = CGContext(consumer: consumer, mediaBox: &media, nil)
+        else {
             throw RenderError.pdfContextUnavailable
         }
+
         context.beginPDFPage(nil)
         draw(context, masks: writesInk ? masks : nil)
         context.endPDFPage()
@@ -1127,10 +1222,13 @@ public struct AnnotatedPDFRenderer: Sendable {
     /// page says is the page's.
     static func coreGraphicsPaints(_ marks: RMPage, split: Int, writtenHighlights: Bool = false) -> Bool {
         guard split == 0, marks.images.isEmpty, marks.highlights.isEmpty || writtenHighlights else { return true }
+
         if marks.backgroundVisible, let name = marks.templateName, TemplateStore.shared.template(named: name) != nil {
             return true
         }
+
         guard let text = marks.text else { return false }
+
         return text.formats.values.contains { $0.style?.listFamily != nil } || text.lines.contains { !$0.isEmpty }
     }
 
@@ -1167,13 +1265,17 @@ public struct AnnotatedPDFRenderer: Sendable {
         guard let originalEntry = index.file(withExtension: "pdf") else {
             throw RenderError.malformedPage("an annotated document without its PDF")
         }
+
         let downloaded = try await original(originalEntry, owner: documentID) { _, _ in }
+
         defer { downloaded.removeIfTemporary() }
+
         guard let provider = CGDataProvider(url: downloaded.url as CFURL),
-              let original = CGPDFDocument(provider)
+            let original = CGPDFDocument(provider)
         else {
             throw RenderError.malformedPage("the document's PDF does not open")
         }
+
         let order = try await pageOrder(
             index: index, original: original, owner: documentID, maximumPages: maximumPages
         ).pages
@@ -1181,10 +1283,12 @@ public struct AnnotatedPDFRenderer: Sendable {
         // did not arrive for marks that are not there.
         let pages = try await sheets(order: order, index: index, original: original, owner: documentID) { $0 }.sheets
         return zip(order, pages).map { entry, page in
+
             // The page's own name travels with its marks: an edit made to
             // them later goes to that file, and the place of the page in the
             // document is not a name — pages are added, moved and deleted.
             guard let marks = page.marks else { return MarkedPage(pageID: entry.id) }
+
             return MarkedPage(
                 bands: PageMarks.bands(of: marks, sheet: page.sheet),
                 highlights: PageMarks.highlights(of: marks, sheet: page.sheet),
@@ -1193,6 +1297,10 @@ public struct AnnotatedPDFRenderer: Sendable {
         }
     }
 
+    // The jobs, the one bounded map that fetches and parses them, and the
+    // pass that puts the results back in page order share the job list and
+    // its ledgers; cut apart, each step would take all of them.
+    // swiftlint:disable function_body_length
     /// The pages in order, each with its sheet and what `keep` keeps of its
     /// marks. `keep` runs where the marks are parsed, beside the fetch, so
     /// that what it does not keep is let go there rather than held until
@@ -1221,6 +1329,7 @@ public struct AnnotatedPDFRenderer: Sendable {
         // A record per page, found once. Searching the index for every page
         // is a scan inside a loop, and a book runs to hundreds of both.
         var entryOfPage: [String: DocumentFile] = [:]
+
         for entry in index.files where entry.fileExtension == "rm" {
             entryOfPage[entry.fileBaseName] = entry
         }
@@ -1257,17 +1366,21 @@ public struct AnnotatedPDFRenderer: Sendable {
             // and a book is not to be lost to one dropped request. A cancelled
             // render is the one failure that is not a page's.
             let data: Data
+
             do {
                 data = try await blob(job.entry, owner: owner)
             } catch let error where losesUnfetchedPages && !RenderWork.isCancellation(error) {
                 RMRenderLog.pageError(
                     "annotated: marks on page \(job.position) did not arrive: \(String(describing: error))"
                 )
+
                 if unfetchedPages == .strict {
                     throw PageFetchError(page: job.position, pageID: job.entry.fileBaseName, underlying: error)
                 }
+
                 return (nil, .unfetched(error))
             }
+
             // One unreadable page must not cost the whole document:
             // the original still goes out, only without its marks.
             do {
@@ -1290,8 +1403,10 @@ public struct AnnotatedPDFRenderer: Sendable {
             }
         }
         var unfetched: Set<Int> = []
+
         for (job, result) in zip(jobs, parsed) {
             marks[job.position] = result.page
+
             switch result.loss {
             case .unsupported(let version)?: oldVersions.append(version)
             case .unreadable?: unreadable += 1
@@ -1301,21 +1416,25 @@ public struct AnnotatedPDFRenderer: Sendable {
         }
 
         var sheets: [Sheet<Marks>] = []
+
         for (position, page) in order.enumerated() {
             let source = Self.originalPage(page.redir, in: original)
             // The sheet is the original page wherever there is one. Otherwise
             // it is the scene of the `.rm` — the panel the page was made on —
             // in points.
             let sheet: CGSize
+
             if let source {
                 let box = source.getBoxRect(.mediaBox)
-                sheet = source.rotationAngle.isMultiple(of: 180)
+                sheet =
+                    source.rotationAngle.isMultiple(of: 180)
                     ? box.size : CGSize(width: box.height, height: box.width)
             } else {
                 sheet = AnnotationGeometry.sheet(
                     forScene: PageRenderer.plausibleCanvas(marks[position]?.paperSize) ?? PageRenderer.defaultPageSize
                 )
             }
+
             sheets.append(
                 Sheet(redir: page.redir, entry: entryOfPage[page.id], marks: marks[position]?.kept, sheet: sheet)
             )
@@ -1330,6 +1449,7 @@ public struct AnnotatedPDFRenderer: Sendable {
         // rather than a debug line for the same reason: a loss nobody is told
         // about is the one that ships.
         let skipped = marks.compactMap { $0 }.reduce(0) { $0 + $1.skippedBlocks }
+
         if skipped > 0 {
             RMRenderLog.pageError(
                 """
@@ -1361,8 +1481,10 @@ public struct AnnotatedPDFRenderer: Sendable {
             )
             onUnreadable(unreadable)
         }
+
         return (sheets, unfetched)
     }
+    // swiftlint:enable function_body_length
 
     /// The pages of the document, in order, each with the page of the
     /// imported file it belongs to.
@@ -1385,14 +1507,17 @@ public struct AnnotatedPDFRenderer: Sendable {
         // a range built on one is a trap, and the answer costs nothing to pin.
         let originalPages = max(original.numberOfPages, 0)
         let pages: [PageOrder.Page]
+
         if let data = try await blobs.content(in: index, owner: owner),
-           let layout = try? PageOrder.layout(from: data),
-           !layout.pages.isEmpty {
+            let layout = try? PageOrder.layout(from: data),
+            !layout.pages.isEmpty
+        {
             pages = PageOrder.checked(layout.pages, originalPages: originalPages)
             // Every refusal counted, wherever it was made: a number past the
             // original here, and one below zero or not a number at all where
             // `.content` was read.
             let refused = pages.count(where: \.refusedRedir)
+
             if refused > 0 {
                 RMRenderLog.pageError(
                     """
@@ -1405,10 +1530,13 @@ public struct AnnotatedPDFRenderer: Sendable {
             RMRenderLog.pageError("annotated: .content unreadable — the marks are dropped")
             pages = (0..<originalPages).map { PageOrder.Page(id: "", template: nil, redir: $0) }
         }
+
         guard let maximumPages, pages.count > max(maximumPages, 1) else { return (pages, pages.count) }
+
         return (Array(pages.prefix(max(maximumPages, 1))), pages.count)
     }
 
+    /// Parses one page's `.rm` data off the calling task.
     private func parse(_ data: Data) async throws -> RMPage {
         try await RenderWork.detached { try RMParser.parsePage(data) }
     }
@@ -1429,7 +1557,9 @@ public struct AnnotatedPDFRenderer: Sendable {
             kCGPDFContextMediaBox as String: data(mediaBox),
             kCGPDFContextArtBox as String: data(artBox),
         ]
+
         if let cropBox { info[kCGPDFContextCropBox as String] = data(cropBox) }
+
         return info as CFDictionary
     }
 }

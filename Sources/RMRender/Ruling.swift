@@ -19,6 +19,7 @@ public struct Ruling: Sendable, Hashable {
     /// A margin line the writing starts after, where the template draws one.
     public var leftMargin: Double?
 
+    /// Creates a ruling from its first rule, its pitch and an optional left margin.
     public init(first: Double, pitch: Double, leftMargin: Double? = nil) {
         self.first = first
         self.pitch = pitch

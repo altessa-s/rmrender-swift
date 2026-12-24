@@ -27,28 +27,35 @@ public protocol TemplateSource: Sendable {
 /// Templates read from a directory: `<name>.template` files, one per
 /// template, named as pages refer to them.
 public struct TemplateDirectory: TemplateSource {
+    /// The directory.
     public let url: URL
 
+    /// Creates a source over the directory at `url`.
     public init(url: URL) {
         self.url = url
     }
 
+    /// The names of the `.template` files in the directory, sorted.
     public func templateNames() -> [String] {
-        let files = (try? FileManager.default.contentsOfDirectory(
-            at: url,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        )) ?? []
-        return files
+        let files =
+            (try? FileManager.default.contentsOfDirectory(
+                at: url,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            )) ?? []
+        return
+            files
             .filter { $0.pathExtension == "template" }
             .map { $0.deletingPathExtension().lastPathComponent }
             .sorted()
     }
 
+    /// The JSON of the template `name`, or `nil` where the directory has none.
     public func templateData(named name: String) -> Data? {
         // A name is a file name and nothing more: one that would step out of
         // the directory is not a template this source holds.
         guard !name.isEmpty, !name.contains("/"), !name.hasPrefix(".") else { return nil }
+
         return try? Data(contentsOf: url.appendingPathComponent(name).appendingPathExtension("template"))
     }
 }
@@ -67,12 +74,15 @@ public struct BundledTemplates: TemplateSource {
         .url(forResource: "Templates", withExtension: nil)
         .map { TemplateDirectory(url: $0) }
 
+    /// Creates the source of the templates the package carries.
     public init() {}
 
+    /// The names of the bundled templates, sorted.
     public func templateNames() -> [String] {
         Self.directory?.templateNames() ?? []
     }
 
+    /// The JSON of the bundled template `name`, or `nil` where there is none.
     public func templateData(named name: String) -> Data? {
         Self.directory?.templateData(named: name)
     }
@@ -88,8 +98,10 @@ public struct BundledTemplates: TemplateSource {
 /// TemplateStore.install(LayeredTemplates([TemplateDirectory(url: mine), BundledTemplates()]))
 /// ```
 public struct LayeredTemplates: TemplateSource {
+    /// The sources, in the order they are asked.
     public let layers: [any TemplateSource]
 
+    /// Creates a source that asks `layers` in order.
     public init(_ layers: [any TemplateSource]) {
         self.layers = layers
     }
@@ -99,10 +111,12 @@ public struct LayeredTemplates: TemplateSource {
         Array(Set(layers.flatMap { $0.templateNames() })).sorted()
     }
 
+    /// The JSON of `name` from the first layer that has it, or `nil`.
     public func templateData(named name: String) -> Data? {
         for layer in layers {
             if let data = layer.templateData(named: name) { return data }
         }
+
         return nil
     }
 }
@@ -138,8 +152,10 @@ public final class TemplateStore: Sendable {
     /// What `shared` draws from until the host installs something else.
     static let defaultSource: any TemplateSource = BundledTemplates()
 
+    /// The store the renderer draws from.
     private static let current = Mutex(TemplateStore(source: defaultSource))
 
+    /// Where the templates come from.
     private let source: (any TemplateSource)?
 
     /// The parsed templates and the names known to be missing: searching
@@ -148,8 +164,10 @@ public final class TemplateStore: Sendable {
     /// A ruling is read off a drawing of the template, which is a page-sized
     /// bitmap: worth doing once per template and page size, and no more.
     let rulings = Mutex<[String: Ruling?]>([:])
+    /// The rulings that have been found, by template name and page size.
     let ruled = Mutex<[String: [RuledTemplate]]>([:])
 
+    /// Creates a store over `source`, or one with no templates for `nil`.
     public init(source: (any TemplateSource)?) {
         self.source = source
     }
@@ -169,12 +187,15 @@ public final class TemplateStore: Sendable {
         source?.templateNames().sorted() ?? []
     }
 
+    /// Reads and parses the template `name` from the source.
     private func load(_ name: String) -> Template? {
         guard let source else { return nil }
+
         guard let data = source.templateData(named: name) else {
             RMRenderLog.pageDebug("template not found: \(name)")
             return nil
         }
+
         do {
             return try JSONDecoder().decode(Template.self, from: data)
         } catch {

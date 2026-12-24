@@ -18,8 +18,11 @@ import RMMarks
 /// `@unknown default`.
 @frozen
 public enum PaperSize: String, Sendable, CaseIterable {
+    /// ISO A4.
     case a4
+    /// US Letter.
     case letter
+    /// The tablet's own canvas, as each model declares it.
     case tablet
 
     /// The sheet in points for a page whose canvas is `canvas`.
@@ -34,21 +37,24 @@ public enum PaperSize: String, Sendable, CaseIterable {
     /// or Letter and do not care about the canvas — `PageRenderer` passes
     /// the real one.
     public func points(forCanvas canvas: CGSize = PageRenderer.defaultPageSize) -> CGSize {
-        let sheet: CGSize = switch self {
-        // The two standard sheets in points, upright. Written out rather
-        // than read off a host's paper setting: these are facts
-        // about paper, not a preference, and a renderer that has to ask its
-        // host for the size of A4 is a renderer bound to one host.
-        case .a4: CGSize(width: 595.276, height: 841.89)
-        case .letter: CGSize(width: 612, height: 792)
-        case .tablet: AnnotationGeometry.sheet(forScene: canvas)
-        }
+        let sheet: CGSize =
+            switch self {
+            // The two standard sheets in points, upright. Written out rather
+            // than read off a host's paper setting: these are facts
+            // about paper, not a preference, and a renderer that has to ask its
+            // host for the size of A4 is a renderer bound to one host.
+            case .a4: CGSize(width: 595.276, height: 841.89)
+            case .letter: CGSize(width: 612, height: 792)
+            case .tablet: AnnotationGeometry.sheet(forScene: canvas)
+            }
+
         // The standard sheets are upright by definition, and a page on its
         // side laid on an upright sheet is not so much wrong as tiny: it
         // scales down to a band across the middle, with the rest of the paper
         // left blank. So the sheet turns with the page. The "as tablet" sheet
         // is the canvas itself and has turned already.
         guard canvas.width > canvas.height, sheet.height > sheet.width else { return sheet }
+
         return CGSize(width: sheet.height, height: sheet.width)
     }
 }

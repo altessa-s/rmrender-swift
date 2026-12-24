@@ -22,32 +22,29 @@ excluded:
   - RMRender.xcodeproj
 
 disabled_rules:
-  # Size and complexity, the whole family. A page renderer, a PDF writer and a
-  # calibration table are long because the thing they describe is long, and the
-  # long files are the shape the package asks for rather than a defect that
-  # survived review. Counted over Sources and Tests when they were switched
-  # off — 58 violations between the six:
+  # Size, the rest of the family. A page renderer, a PDF writer and a
+  # calibration table are long because the thing they describe is long, and
+  # the long files are the shape the package asks for rather than a defect
+  # that survived review:
   #
-  #   file_length             17   (9 of sources, 8 of tests)
-  #   function_body_length    12
-  #   cyclomatic_complexity   12   (up to 25, in the drawing of a page: the
-  #                                 branches are the format's, not the
-  #                                 function's)
-  #   nesting                  6   (all of them NotebookRenderer.Content —
-  #                                 `Pages.Entry.Stamped` mirrors the shape of
-  #                                 the `.content` JSON, and flattening it would
-  #                                 name four types after their own path)
-  #   function_parameter_count 6   (up to 7: a draw call takes the geometry it
-  #                                 draws into, and a struct per call site
-  #                                 would be six types nobody reads)
-  #   type_body_length         5   (the four renderers and TextGeometry)
+  #   file_length              PageRenderer, Calibration, the PDF reader and
+  #                            writer, and the larger test files
+  #   type_body_length         the four renderers and TextGeometry
+  #   nesting                  all of them NotebookRenderer.Content —
+  #                            `Pages.Entry.Stamped` mirrors the shape of the
+  #                            `.content` JSON, and flattening it would name
+  #                            four types after their own path
+  #   function_parameter_count up to 7: a draw call takes the geometry it
+  #                            draws into, and a struct per call site would
+  #                            be six types nobody reads
   #
-  # A rule that fires fifty-eight times on deliberate work trains people to
-  # read past it, and then it is not there for the case that matters.
+  # A rule that fires again and again on deliberate work trains people to
+  # read past it, and then it is not there for the case that matters. The
+  # length and the branching of one function are not in that list: the long
+  # ones are split by concern, and one that grows past the limits below is
+  # new work to look at.
   - file_length
   - type_body_length
-  - function_body_length
-  - cyclomatic_complexity
   - function_parameter_count
   - nesting
 
@@ -63,6 +60,11 @@ disabled_rules:
   # a replacement character rather than as a `nil` that would lose the object
   # it names.
   - optional_data_string_conversion
+
+  # Where an opening brace goes is the formatter's to decide, and swift-format
+  # puts the brace of a `guard` that wraps on the line of its `else`. Two
+  # tools laying out one brace is a fight that neither can win.
+  - opening_brace
 
 opt_in_rules:
   # Rules that are off by default and earn their place here: each one names a
@@ -110,13 +112,23 @@ identifier_name:
 large_tuple:
   warning: 3
 
+# Counted without comments and blank lines.
+function_body_length:
+  warning: 100
+  error: 200
+
+# The format's branches are the function's up to a point; past twenty, two
+# concerns want a function each.
+cyclomatic_complexity:
+  warning: 20
+  error: 40
+
 # Prose is exempt — the long explanations above declarations are the point of
 # this package, and wrapping them to a column would only make them worse. What
-# is left is code, and the longest line of it in the tree is 133 columns, in a
-# test. The ceiling is a bound on what may be added rather than a description
-# of what is there.
+# is left is code, and code past the formatter's 120 columns is not read, it
+# is scrolled past.
 line_length:
-  warning: 150
+  warning: 120
   ignores_urls: true
   ignores_comments: true
   ignores_interpolated_strings: true

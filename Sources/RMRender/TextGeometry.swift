@@ -20,20 +20,26 @@ struct TextGeometry {
     /// One visual line: the stretch of the paragraph it takes and the baseline
     /// it sits on.
     struct Line {
+        /// The characters of the paragraph the line holds, counted in UTF-16.
         let range: CFRange
         /// In the page's own coordinates — y downwards, the way the file counts
         /// it.
         let baseline: Double
     }
 
+    /// One paragraph of the text, laid out.
     struct Paragraph {
+        /// The paragraph's position among the paragraphs.
         let number: Int
+        /// The paragraph's format, or `nil` for plain text.
         let format: ParagraphFormat?
         /// How the item's checkbox is shown, for an item of a checkbox list:
         /// an item with nested items takes its state from them, which the
         /// style alone does not say.
         let checkbox: CheckboxState?
+        /// The font size.
         let size: Double
+        /// The typeface.
         let face: TypeFace
         /// How far right of the margin the text stands. An item of a list is
         /// indented; everything else starts at the margin.
@@ -57,6 +63,7 @@ struct TextGeometry {
         /// Absent on a paragraph with no characters — an empty line still takes
         /// its step, and an empty item of a list still gets its marker.
         let typesetter: CTTypesetter?
+        /// The paragraph's visual lines, top to bottom.
         let lines: [Line]
         /// The paragraph as it reads. Kept because an anchor names a character
         /// of it, and finding that character takes the string itself: the file
@@ -64,6 +71,7 @@ struct TextGeometry {
         let text: String
     }
 
+    /// The paragraphs, in order.
     let paragraphs: [Paragraph]
     /// Where the text starts horizontally, the inset included.
     let left: Double
@@ -71,6 +79,7 @@ struct TextGeometry {
     /// right-to-left text measures everything from it.
     let column: Double
 
+    /// Lays out `text` on a page of `pageSize`.
     init(_ text: TextBlock, pageSize: CGSize) {
         // How wide the column is, in the page's own units. The file says so
         // outright, and that is the number to take: working it out from the
@@ -89,86 +98,26 @@ struct TextGeometry {
         left = text.originX + TypeMetrics.textInset
 
         var laid: [Paragraph] = []
-        // The baseline of the line being laid out, and the top of the box the
-        // paragraph occupies. They move together — the difference between them
-        // is the drop of the very first line — and they are kept apart because
-        // they answer different questions: one is where the letters sit, the
-        // other is where the file counts handwriting from.
-        var baseline = text.originY
-        var origin = text.originY
-        var started = false
-        // A counter per level of nesting. A run is broken by anything that is
-        // not a list item, and going back up a level starts the level below
-        // from one again — the tablet numbers `1, 2, a, b, i, ii, 3`, where the
-        // three follows the two.
-        var ordinals: [Int: Int] = [:]
-        // And which family held that level last. A run of one family breaks a
-        // run of another: seen on the tablet's export of
-        //
-        //     • apple   • pear   1. first   2. second   • plum   1. first again
-        //
-        // where the tablet writes 1. and 2. after the bullets, and 1. again
-        // after the plum. Counting by level alone would make those 3., 4. and
-        // 6. — the bullets would quietly advance the numbered run, and nothing
-        // in the file could say otherwise: the ordinal is not stored in it at
-        // all.
-        var families: [Int: ListFamily] = [:]
-        var previous: ParagraphFormat?
-        var previousText = ""
+        var cursor = Cursor(top: text.originY)
+        var counter = ListCounter()
 
         for (number, paragraph) in text.lines.enumerated() {
             let format = text.formats[number]
-            let style = format?.style
             let level = format?.level ?? 1
             // A level of nesting is a whole indent, the same 48 units again.
-            let indent = style?.isListItem == true
+            let indent =
+                format?.style?.isListItem == true
                 ? TypeMetrics.listIndent * Double(level)
                 : 0
-            var ordinal = 0
-            if style?.isListItem == true {
-                ordinals = ordinals.filter { $0.key <= level }
-                families = families.filter { $0.key <= level }
-                // Coming back up a level keeps the count below it — the
-                // tablet numbers `1, 2, a, b, i, ii, 3` — but only while the
-                // family holds. Change of family, fresh count.
-                if families[level] != style?.listFamily {
-                    families[level] = style?.listFamily
-                    ordinals[level] = 0
-                }
-                ordinal = (ordinals[level] ?? 0) + 1
-                ordinals[level] = ordinal
-            } else {
-                ordinals = [:]
-                families = [:]
-            }
+            let ordinal = counter.ordinal(of: format, level: level)
             let (size, face) = Self.face(for: format)
-
-            if !started {
-                // The origin is the corner of a box: the text sits four units
-                // inside it, and the first baseline an ascent below that.
-                baseline += TypeMetrics.firstBaselineDrop(size: size, text: paragraph)
-            } else {
-                // Both paragraphs decide the step — the line about to be set
-                // and the room the one above leaves; there is no extra gap on
-                // leaving a list. The text rides along because the body's
-                // line height depends on its scripts.
-                let step = TypeMetrics.step(
-                    from: previous, to: format,
-                    text: paragraph, previousText: previousText
-                )
-                baseline += step
-                origin += step
-            }
-            started = true
-            previous = format
-            previousText = paragraph
-
-            let anchorOrigin = origin
-            let firstBaseline = baseline
-
+            cursor.advance(to: format, text: paragraph, size: size)
+            let anchorOrigin = cursor.origin
+            let firstBaseline = cursor.baseline
+            let rightToLeft = Self.isRightToLeft(paragraph)
             var typesetter: CTTypesetter?
             var lines: [Line] = []
-            let rightToLeft = Self.isRightToLeft(paragraph)
+
             if !paragraph.isEmpty {
                 let attributed = Self.attributed(
                     paragraph,
@@ -179,34 +128,7 @@ struct TextGeometry {
                 )
                 let made = CTTypesetterCreateWithAttributedString(attributed)
                 typesetter = made
-                let length = attributed.length
-                let storage = attributed.string as NSString
-                var start = 0
-                while start < length {
-                    let count = CTTypesetterSuggestLineBreak(made, start, usable - indent)
-                    // A width too small for even one character would spin here
-                    // forever; one character a line is ugly but finite.
-                    let taken = Self.keepingHangulWords(
-                        max(count, 1), from: start, in: storage
-                    )
-                    if !lines.isEmpty {
-                        // A wrapped continuation stands closer than a new
-                        // paragraph: it is a line, not a paragraph, and asks
-                        // for no space above it. The height is the new line's
-                        // own — it depends on the line's scripts
-                        // (`TypeMetrics.lineHeight(of:text:)`).
-                        let step = TypeMetrics.lineHeight(
-                            of: format,
-                            text: storage.substring(with: NSRange(location: start, length: taken))
-                        )
-                        baseline += step
-                        origin += step
-                    }
-                    lines.append(
-                        Line(range: CFRange(location: start, length: taken), baseline: baseline)
-                    )
-                    start += taken
-                }
+                lines = Self.wrap(attributed, with: made, format: format, width: usable - indent, cursor: &cursor)
             }
 
             laid.append(
@@ -228,7 +150,149 @@ struct TextGeometry {
                 )
             )
         }
+
         paragraphs = laid
+    }
+
+    /// Where the layout stands as it goes down the text: the baseline of the
+    /// line being laid out, and the top of the box the paragraph occupies.
+    ///
+    /// They move together — the difference between them is the drop of the
+    /// very first line — and they are kept apart because they answer
+    /// different questions: one is where the letters sit, the other is where
+    /// the file counts handwriting from.
+    private struct Cursor {
+        /// The baseline of the line being laid out.
+        var baseline: Double
+        /// The top of the box the current paragraph occupies.
+        var origin: Double
+        /// Whether a paragraph has been laid out yet.
+        var started = false
+        /// The format of the paragraph above.
+        var previous: ParagraphFormat?
+        /// The text of the paragraph above.
+        var previousText = ""
+
+        /// A cursor at the text's origin, before its first paragraph.
+        init(top: Double) {
+            baseline = top
+            origin = top
+        }
+
+        /// Moves down to the first line of a paragraph of `format` and `text`.
+        mutating func advance(to format: ParagraphFormat?, text: String, size: Double) {
+            if !started {
+                // The origin is the corner of a box: the text sits four units
+                // inside it, and the first baseline an ascent below that.
+                baseline += TypeMetrics.firstBaselineDrop(size: size, text: text)
+            } else {
+                // Both paragraphs decide the step — the line about to be set
+                // and the room the one above leaves; there is no extra gap on
+                // leaving a list. The text rides along because the body's
+                // line height depends on its scripts.
+                let step = TypeMetrics.step(
+                    from: previous, to: format,
+                    text: text, previousText: previousText
+                )
+                baseline += step
+                origin += step
+            }
+
+            started = true
+            previous = format
+            previousText = text
+        }
+
+        /// Moves down one wrapped line of `text` in a paragraph of `format`.
+        mutating func wrap(_ format: ParagraphFormat?, text: String) {
+            // A wrapped continuation stands closer than a new paragraph: it
+            // is a line, not a paragraph, and asks for no space above it. The
+            // height is the new line's own — it depends on the line's scripts
+            // (`TypeMetrics.lineHeight(of:text:)`).
+            let step = TypeMetrics.lineHeight(of: format, text: text)
+            baseline += step
+            origin += step
+        }
+    }
+
+    /// What each item of a list is numbered, counted as the paragraphs go by.
+    ///
+    /// A counter per level of nesting. A run is broken by anything that is
+    /// not a list item, and going back up a level starts the level below from
+    /// one again — the tablet numbers `1, 2, a, b, i, ii, 3`, where the three
+    /// follows the two.
+    private struct ListCounter {
+        /// The count so far at each level.
+        private var ordinals: [Int: Int] = [:]
+        /// And which family held that level last. A run of one family breaks
+        /// a run of another: seen on the tablet's export of
+        ///
+        ///     • apple   • pear   1. first   2. second   • plum   1. first again
+        ///
+        /// where the tablet writes 1. and 2. after the bullets, and 1. again
+        /// after the plum. Counting by level alone would make those 3., 4. and
+        /// 6. — the bullets would quietly advance the numbered run, and
+        /// nothing in the file could say otherwise: the ordinal is not stored
+        /// in it at all.
+        private var families: [Int: ListFamily] = [:]
+
+        /// The number of a paragraph of `format` at `level`, or 0 for one
+        /// that is not a list item, which ends every run.
+        mutating func ordinal(of format: ParagraphFormat?, level: Int) -> Int {
+            let style = format?.style
+
+            guard style?.isListItem == true else {
+                ordinals = [:]
+                families = [:]
+                return 0
+            }
+
+            ordinals = ordinals.filter { $0.key <= level }
+            families = families.filter { $0.key <= level }
+
+            // Coming back up a level keeps the count below it — the tablet
+            // numbers `1, 2, a, b, i, ii, 3` — but only while the family
+            // holds. Change of family, fresh count.
+            if families[level] != style?.listFamily {
+                families[level] = style?.listFamily
+                ordinals[level] = 0
+            }
+
+            let ordinal = (ordinals[level] ?? 0) + 1
+            ordinals[level] = ordinal
+            return ordinal
+        }
+    }
+
+    /// The visual lines of `attributed` set `width` wide, moving `cursor`
+    /// down a line for each line after the first.
+    private static func wrap(
+        _ attributed: NSAttributedString,
+        with typesetter: CTTypesetter,
+        format: ParagraphFormat?,
+        width: Double,
+        cursor: inout Cursor
+    ) -> [Line] {
+        let length = attributed.length
+        let storage = attributed.string as NSString
+        var lines: [Line] = []
+        var start = 0
+
+        while start < length {
+            let count = CTTypesetterSuggestLineBreak(typesetter, start, width)
+            // A width too small for even one character would spin here
+            // forever; one character a line is ugly but finite.
+            let taken = keepingHangulWords(max(count, 1), from: start, in: storage)
+
+            if !lines.isEmpty {
+                cursor.wrap(format, text: storage.substring(with: NSRange(location: start, length: taken)))
+            }
+
+            lines.append(Line(range: CFRange(location: start, length: taken), baseline: cursor.baseline))
+            start += taken
+        }
+
+        return lines
     }
 
     /// Where the text's frame ends: the last baseline, the descent of the
@@ -238,12 +302,14 @@ struct TextGeometry {
     /// knows how deep the text really runs.
     var frameBottom: Double? {
         guard let paragraph = paragraphs.last else { return nil }
+
         let line = paragraph.lines.last
-        let text = line.map {
-            (paragraph.text as NSString).substring(
-                with: NSRange(location: $0.range.location, length: $0.range.length)
-            )
-        } ?? ""
+        let text =
+            line.map {
+                (paragraph.text as NSString).substring(
+                    with: NSRange(location: $0.range.location, length: $0.range.length)
+                )
+            } ?? ""
         return (line?.baseline ?? paragraph.baseline)
             + TypeMetrics.descent(of: paragraph.format, text: text)
             + TypeMetrics.spaceAfter(paragraph.format)
@@ -254,18 +320,23 @@ struct TextGeometry {
     /// are the sheet's already.
     func placing(_ strokes: [Stroke]) -> [Stroke] {
         guard strokes.contains(where: { $0.anchor != nil }) else { return strokes }
+
         // One anchor typically serves many strokes, and resolving each one
         // costs a line to typeset — hence the cache.
         var known: [TextAnchor: (x: Double, y: Double)] = [:]
         return strokes.map { stroke in
+
             guard let anchor = stroke.anchor else { return stroke }
+
             let pen: (x: Double, y: Double)
+
             if let cached = known[anchor] {
                 pen = cached
             } else {
                 pen = self.pen(at: anchor)
                 known[anchor] = pen
             }
+
             return stroke.placed(x: pen.x, y: pen.y)
         }
     }
@@ -275,8 +346,11 @@ struct TextGeometry {
     /// counts its points.
     func placing(_ images: [PageImage]) -> [PageImage] {
         guard images.contains(where: { $0.anchor != nil }) else { return images }
+
         return images.map { image in
+
             guard let anchor = image.anchor else { return image }
+
             let pen = pen(at: anchor)
             return PageImage(
                 file: image.file,
@@ -296,9 +370,11 @@ struct TextGeometry {
         guard let paragraph = self.paragraph(anchor.paragraph) else {
             return (x: anchor.originX ?? left, y: paragraphs.first?.baseline ?? 0)
         }
+
         // From `left` — the same place the letters start from, inset
         // included.
         let margin = self.margin(of: paragraph, line: nil)
+
         // A paragraph of no characters has no line to measure along, and the
         // pen stands at its margin. An empty item of a list is exactly this.
         guard let typesetter = paragraph.typesetter, !paragraph.lines.isEmpty else {
@@ -324,14 +400,17 @@ struct TextGeometry {
         // Strict inequality: the pen stands before the character, so a
         // character on a line boundary belongs to the line that starts
         // there, not the one that ends.
-        let visual = paragraph.lines.first { utf16 < $0.range.location + $0.range.length }
+        let visual =
+            paragraph.lines.first { utf16 < $0.range.location + $0.range.length }
             ?? paragraph.lines[paragraph.lines.count - 1]
+
         // The horizontal lies in the file — `anchor_origin_x`, tag 10 of the
         // tree node — and when present it wins: at a boundary between
         // writing directions the caret is ambiguous and a computed position
         // can land in the wrong run. The computed path remains as the
         // fallback for files without tag 10.
         if let originX = anchor.originX { return (x: originX, y: visual.baseline) }
+
         let line = CTTypesetterCreateLine(typesetter, visual.range)
         let along = CTLineGetOffsetForStringIndex(line, utf16, nil)
         return (x: self.margin(of: paragraph, line: line) + Double(along), y: visual.baseline)
@@ -348,9 +427,11 @@ struct TextGeometry {
     func margin(of paragraph: Paragraph, line: CTLine?) -> Double {
         // The margin the script starts from: left for Latin, right for
         // Arabic.
-        let start = paragraph.isRightToLeft
+        let start =
+            paragraph.isRightToLeft
             ? left + column - paragraph.indent
             : left + paragraph.indent
+
         guard paragraph.isRightToLeft, let line else { return start }
 
         // The line is placed by its own first character's offset rather than
@@ -372,6 +453,7 @@ struct TextGeometry {
     /// than as a paragraph nobody could find.
     private func paragraph(_ number: Int) -> Paragraph? {
         guard !paragraphs.isEmpty else { return nil }
+
         return paragraphs[min(max(number, 0), paragraphs.count - 1)]
     }
 
@@ -389,9 +471,10 @@ struct TextGeometry {
         // that goes on at 46 and the bare one at 36. A subheading is neither
         // the plain sans nor the serif: the export names
         // `reMarkableSans-Medium` for it.
-        case .subheading: format?.hasFurtherFields == true
-            ? (TypeMetrics.heading2, .serif)
-            : (TypeMetrics.heading3, .sansMedium)
+        case .subheading:
+            format?.hasFurtherFields == true
+                ? (TypeMetrics.heading2, .serif)
+                : (TypeMetrics.heading3, .sansMedium)
         default: (TypeMetrics.body, .sans)
         }
     }
@@ -402,17 +485,21 @@ struct TextGeometry {
     static func isRightToLeft(_ paragraph: String) -> Bool {
         for unit in paragraph.unicodeScalars {
             let point = Int(unit.value)
+
             if ScriptClass.isStrongRightToLeft(point) {
                 return true
             }
+
             // Strong left-to-right: any other alphabetic character. Digits,
             // punctuation and spaces carry no direction; the first strong
             // character decides for the whole paragraph.
             if unit.properties.isAlphabetic { return false }
         }
+
         return false
     }
 
+    /// The paragraph as an attributed string, set in `face` at `size`.
     private static func attributed(
         _ paragraph: String,
         size: Double,
@@ -441,13 +528,18 @@ struct TextGeometry {
             value: style,
             range: NSRange(location: 0, length: attributed.length)
         )
-        apply(size: size, face: face, bold: false, italic: false,
-              to: attributed, range: NSRange(location: 0, length: attributed.length))
+        apply(
+            size: size, face: face, bold: false, italic: false,
+            to: attributed, range: NSRange(location: 0, length: attributed.length))
+
         for run in runs {
             guard let range = Self.range(run.range, in: paragraph) else { continue }
-            apply(size: size, face: face, bold: run.bold, italic: run.italic,
-                  to: attributed, range: range)
+
+            apply(
+                size: size, face: face, bold: run.bold, italic: run.italic,
+                to: attributed, range: range)
         }
+
         return attributed
     }
 
@@ -472,6 +564,7 @@ struct TextGeometry {
         )
         let key = NSAttributedString.Key(kCTFontAttributeName as String)
         let notoSubranges = notoRanges(of: attributed.string, in: range)
+
         // A Noto run is not one thing: the scripts inside it come out of
         // different files, and Hebrew is set narrower than the rest
         // (`EmbeddedFonts.NotoScript`). One font for the whole run would tune
@@ -487,20 +580,23 @@ struct TextGeometry {
                 )
             }
         }
+
         // The per-glyph width correction, one table per cut, and only
         // outside Noto runs: there the tablet sets Noto itself, the digits
         // are tabular, and the correction would be harm.
-        let corrections: [Character: Double]? = switch (face, bold, italic) {
-        case (.sans, false, false): Calibration.sansGlyphShare
-        case (.sans, true, false): Calibration.sansBoldGlyphShare
-        case (.sans, true, true): Calibration.sansBoldGlyphShare
-        case (.sans, false, true): Calibration.sansItalicGlyphShare
-        case (.sansMedium, false, false): Calibration.sansMediumGlyphShare
-        case (.serif, false, false): Calibration.serifGlyphShare
-        case (.serif, true, _): Calibration.serifBoldGlyphShare
-        case (.serif, false, true): Calibration.serifItalicGlyphShare
-        default: nil
-        }
+        let corrections: [Character: Double]? =
+            switch (face, bold, italic) {
+            case (.sans, false, false): Calibration.sansGlyphShare
+            case (.sans, true, false): Calibration.sansBoldGlyphShare
+            case (.sans, true, true): Calibration.sansBoldGlyphShare
+            case (.sans, false, true): Calibration.sansItalicGlyphShare
+            case (.sansMedium, false, false): Calibration.sansMediumGlyphShare
+            case (.serif, false, false): Calibration.serifGlyphShare
+            case (.serif, true, _): Calibration.serifBoldGlyphShare
+            case (.serif, false, true): Calibration.serifItalicGlyphShare
+            default: nil
+            }
+
         // Inside the Noto runs, the one correction that belongs there — and
         // not in Devanagari: there the tablet's space is the face's own
         // 0.26 em (8.31 at 32, read off the export's tab glyphs), while a
@@ -515,7 +611,9 @@ struct TextGeometry {
                 )
             }
         }
+
         guard let corrections else { return }
+
         kernGlyphs(of: attributed, in: range, excluding: notoSubranges, size: size, table: corrections)
     }
 
@@ -534,14 +632,19 @@ struct TextGeometry {
         let key = NSAttributedString.Key(kCTKernAttributeName as String)
         var excluded = notoSubranges.makeIterator()
         var noto = excluded.next()
+
         for index in range.location..<(range.location + range.length) {
             while let current = noto, index >= current.location + current.length {
                 noto = excluded.next()
             }
+
             if let current = noto, index >= current.location { continue }
+
             let unit = text.character(at: index)
+
             guard let scalar = UnicodeScalar(UInt32(unit)) else { continue }
             guard let share = table[Character(scalar)] else { continue }
+
             attributed.addAttribute(
                 key, value: share * size, range: NSRange(location: index, length: 1)
             )
@@ -558,17 +661,23 @@ struct TextGeometry {
     /// line still breaks inside itself: there is no space to go back to.
     static func keepingHangulWords(_ count: Int, from start: Int, in text: NSString) -> Int {
         let end = start + count
+
         guard end < text.length,
-              isHangul(text.character(at: end - 1)), isHangul(text.character(at: end))
+            isHangul(text.character(at: end - 1)), isHangul(text.character(at: end))
         else { return count }
+
         var index = end - 1
+
         while index > start {
             if text.character(at: index) == 0x20 { return index - start + 1 }
+
             index -= 1
         }
+
         return count
     }
 
+    /// Whether `unit` is a Hangul code unit.
     private static func isHangul(_ unit: unichar) -> Bool {
         (0xAC00...0xD7A3).contains(unit) || (0x1100...0x11FF).contains(unit)
             || (0x3130...0x318F).contains(unit)
@@ -586,16 +695,20 @@ struct TextGeometry {
     static func notoRanges(of string: String, in range: NSRange) -> [NSRange] {
         let text = string as NSString
         let length = range.length
+
         guard length > 0 else { return [] }
 
         // Each unit's script: `true` — Noto, `false` — other strong,
         // `nil` — weak, inherits from a neighbour.
         var isNoto = [Bool?](repeating: nil, count: length)
+
         for offset in 0..<length {
             let point = Int(text.character(at: range.location + offset))
+
             guard let scalar = UnicodeScalar(UInt32(point)),
-                  scalar.properties.isAlphabetic || (0x3040...0x30FF).contains(point)
+                scalar.properties.isAlphabetic || (0x3040...0x30FF).contains(point)
             else { continue }
+
             isNoto[offset] = !isLatin(point)
         }
 
@@ -604,6 +717,7 @@ struct TextGeometry {
         // wholly "other".
         if let firstStrong = isNoto.compactMap({ $0 }).first {
             var current = firstStrong
+
             for offset in 0..<length {
                 if let strong = isNoto[offset] { current = strong } else { isNoto[offset] = current }
             }
@@ -613,15 +727,19 @@ struct TextGeometry {
         var start: Int?
         for offset in 0..<length {
             let noto = isNoto[offset] == true
+
             if noto, start == nil { start = range.location + offset }
+
             if !noto, let begun = start {
                 found.append(NSRange(location: begun, length: range.location + offset - begun))
                 start = nil
             }
         }
+
         if let begun = start {
             found.append(NSRange(location: begun, length: range.location + length - begun))
         }
+
         return found
     }
 
@@ -638,19 +756,30 @@ struct TextGeometry {
         var runs: [(EmbeddedFonts.NotoScript, NSRange)] = []
         var current: EmbeddedFonts.NotoScript?
         var start = range.location
+
         for index in range.location..<(range.location + range.length) {
             guard let scalar = UnicodeScalar(UInt32(text.character(at: index))),
-                  scalar.properties.isAlphabetic
+                scalar.properties.isAlphabetic
             else { continue }
+
             let script = EmbeddedFonts.NotoScript.of(scalar)
-            guard let running = current else { current = script; continue }
+
+            guard let running = current else {
+                current = script
+                continue
+            }
+
             guard script != running else { continue }
+
             runs.append((running, NSRange(location: start, length: index - start)))
             current = script
             start = index
         }
+
         let tail = range.location + range.length - start
+
         if tail > 0 { runs.append((current ?? .general, NSRange(location: start, length: tail))) }
+
         return runs
     }
 
@@ -659,8 +788,8 @@ struct TextGeometry {
     /// sets in the Noto family.
     private static func isLatin(_ point: Int) -> Bool {
         (0x41...0x5A).contains(point) || (0x61...0x7A).contains(point)
-            || (0xC0...0x24F).contains(point)                // Latin with diacritics
-            || (0x1E00...0x1EFF).contains(point)             // Latin Extended Additional
+            || (0xC0...0x24F).contains(point)  // Latin with diacritics
+            || (0x1E00...0x1EFF).contains(point)  // Latin Extended Additional
     }
 
     /// The attributes of one stretch of a line.
@@ -691,12 +820,15 @@ struct TextGeometry {
     /// range past the end.
     private static func range(_ characters: Range<Int>, in line: String) -> NSRange? {
         let scalars = line.unicodeScalars
+
         guard characters.lowerBound >= 0, characters.upperBound <= scalars.count else { return nil }
-        guard let start = scalars.index(
-            scalars.startIndex,
-            offsetBy: characters.lowerBound,
-            limitedBy: scalars.endIndex
-        ),
+
+        guard
+            let start = scalars.index(
+                scalars.startIndex,
+                offsetBy: characters.lowerBound,
+                limitedBy: scalars.endIndex
+            ),
             let end = scalars.index(start, offsetBy: characters.count, limitedBy: scalars.endIndex)
         else { return nil }
         return NSRange(start..<end, in: line)
