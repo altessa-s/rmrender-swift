@@ -72,7 +72,8 @@ private func batchDocument(pages count: Int) throws -> [String: Data] {
             }
             let tool = tools[below(tools.count)]
             return RMPageDraft.Stroke(
-                tool: tool, color: .black, argb: tool == .shader ? 0x4000_00FF : nil, thickness: 2, points: points
+                tool: tool, color: tool == .shader ? .highlight : .black, argb: tool == .shader ? 0x4000_00FF : nil,
+                thickness: 2, points: points
             )
         }
         let images: [RMPageDraft.Image] =

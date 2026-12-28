@@ -27,10 +27,10 @@ options:
 packages:
   rmlines-swift:
     url: https://github.com/altessa-s/rmlines-swift.git
-    from: 1.0.1
+    from: 2.0.0
   rmmarks-swift:
     url: https://github.com/altessa-s/rmmarks-swift.git
-    from: 1.0.0
+    from: 1.1.0
 
 settings:
   base:
