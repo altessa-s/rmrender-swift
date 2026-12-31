@@ -56,7 +56,7 @@ Swift Package Manager:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/altessa-s/rmrender-swift.git", from: "1.2.4"),
+    .package(url: "https://github.com/altessa-s/rmrender-swift.git", from: "1.3.0"),
 ],
 targets: [
     .target(
