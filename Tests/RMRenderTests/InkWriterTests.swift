@@ -752,6 +752,21 @@ func preparedSideBySideIsTheSameFile() async throws {
     #expect(InkTesting.normalized(data as Data) == InkTesting.normalized(sequential))
 }
 
+/// The colour rmlines-lib accepts on `tool` for a drawn `color`: the shader
+/// paints in `.highlight` with its own ARGB, a highlighter in its yellow or
+/// green only, and every other tool in `color`, with the pens' own yellow
+/// and green in place of the highlighter's.
+private func draftColor(_ color: PenColor, for tool: PenTool) -> PenColor {
+    switch (tool, color) {
+    case (.shader, _): .highlight
+    case (.highlighter1, .green), (.highlighter2, .green): .green
+    case (.highlighter1, _), (.highlighter2, _): .yellow
+    case (_, .yellow): .yellow2
+    case (_, .green): .green2
+    default: color
+    }
+}
+
 /// The `.rm` of a page of random marks of every tool, typed text on some,
 /// a picture on others and highlights on every other one, as the tablet
 /// writes one; on three pages of four, the pieces erasers left of shader
@@ -775,10 +790,12 @@ private func randomMarks(_ marks: inout Marks, index: Int) throws -> Data {
             )
         }
         let tool = tools[marks.below(tools.count)]
+        let color = colors[marks.below(colors.count)]
+        let argb: UInt32? = tool == .shader ? 0x4000_00FF | UInt32(marks.below(0xFFFF)) << 8 : nil
+        let thickness = Double(1 + marks.below(3))
         return RMPageDraft.Stroke(
-            tool: tool, color: colors[marks.below(colors.count)],
-            argb: tool == .shader ? 0x4000_00FF | UInt32(marks.below(0xFFFF)) << 8 : nil,
-            thickness: Double(1 + marks.below(3)), points: points
+            tool: tool, color: draftColor(color, for: tool), argb: argb,
+            thickness: tool == .highlighter2 ? 1 : thickness, points: points
         )
     }
     let paragraphs: [RMPageDraft.Paragraph] =

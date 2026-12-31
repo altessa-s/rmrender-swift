@@ -407,7 +407,8 @@ func aCurveIsNotCollapsedIntoOneBand() throws {
 /// in quarters, the pressure as a fraction of 255 — and version two packs them
 /// into uint16 and bytes. The other fixtures in this file are version two, so
 /// without this test the older branch of `parsePoint` would have nothing
-/// reading it at all: a field swapped there would go unnoticed.
+/// reading it at all: a field swapped there would go unnoticed. A newer
+/// version, three, reads as version two.
 @Test("The same curve reads the same through either point format")
 func bothPointFormatsReadTheSameCurve() throws {
     func parse(_ version: UInt8) throws -> Stroke {
@@ -433,10 +434,10 @@ func bothPointFormatsReadTheSameCurve() throws {
     let newer = makePage(points: sweep, pointVersion: 2)
     #expect(older.count - newer.count == sweep.count * (0x18 - 0x0E))
 
-    // A version we have never seen loses the stroke and not the page: the
-    // stride would be a guess, and a guessed stride draws nonsense.
-    let unknown = try RMParser.parsePage(makePage(points: sweep, pointVersion: 3))
-    #expect(unknown.strokes.isEmpty)
+    // rmlines-lib reads a point version newer than two with version two's
+    // layout, so such a stroke comes through as version two's.
+    let newer3 = try RMParser.parsePage(makePage(points: sweep, pointVersion: 3))
+    #expect(newer3.strokes.first?.points == two.points)
 }
 
 /// Two bands of a wide stroke meeting at a gentle turn: cut square to their
