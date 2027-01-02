@@ -846,6 +846,26 @@ func typedTextKeepsAFootBelowItsFrame() throws {
     #expect(abs(bottom - (frame + PageRenderer.InkEdge.textFoot)) < 0.01, "\(bottom) vs \(frame)")
 }
 
+/// Adds a stroke inside the sheet to forty lines of text and expects the sheet's bottom to stay at
+/// the text frame's bottom plus `InkEdge.textFoot`.
+@Test("Strokes inside the sheet do not cut off typed text that runs past it")
+func strokesInsideKeepTypedTextPastTheSheet() throws {
+    let typed = typedPage(lines: Array(repeating: "line", count: 40))
+    let page = RMPage(
+        strokes: [stroke(points: [(-500, 300), (500, 900)])], skippedBlocks: 0, text: typed.text
+    )
+    let text = try #require(page.text)
+    let frame = try #require(TextGeometry(text, pageSize: PageRenderer.defaultPageSize).frameBottom)
+    #expect(frame > Double(PageRenderer.defaultPageSize.height), "the text must run past the sheet")
+    let bounds = PageRenderer.contentBounds(
+        of: page, pageSize: PageRenderer.defaultPageSize, edge: .ribbon
+    )
+    // A Move export of such a page ends where the text does, not at the
+    // bottom of the sheet the strokes stay inside.
+    let bottom = Double(PageRenderer.defaultPageSize.height - bounds.minY)
+    #expect(abs(bottom - (frame + PageRenderer.InkEdge.textFoot)) < 0.01, "\(bottom) vs \(frame)")
+}
+
 /// Renders "Кириллица" and expects a `/Font` resource and a file over half the size of the one for
 /// the Latin "Kirillitsa".
 @Test("Cyrillic survives the way to the PDF")
