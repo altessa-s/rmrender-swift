@@ -866,15 +866,23 @@ func strokesInsideKeepTypedTextPastTheSheet() throws {
     #expect(abs(bottom - (frame + PageRenderer.InkEdge.textFoot)) < 0.01, "\(bottom) vs \(frame)")
 }
 
-/// Puts a stroke 30 units above the page and expects the ribbon sheet to start at the page's top.
-@Test("Ink above the top is cut: the sheet never grows upwards")
-func inkAboveTheTopIsCut() {
-    let page = RMPage(strokes: [stroke(points: [(-500, -30), (500, 300)])], skippedBlocks: 0, text: nil)
+/// Puts a stroke 30 units above the page and expects the ribbon sheet to start at the page's top, then
+/// 400 units above and expects the sheet to reach the stroke's band plus `InkEdge.foot`.
+@Test("Ink above the top is cut within the foot and grows the sheet beyond it")
+func inkAboveTheTopMirrorsTheBottom() {
     let size = PageRenderer.defaultPageSize
-    let bounds = PageRenderer.contentBounds(of: page, pageSize: size, edge: .ribbon)
-    // A Move export of strokes carried above the top by their text ends
-    // them flush against it.
-    #expect(bounds.maxY == size.height, "\(bounds)")
+    let near = RMPage(strokes: [stroke(points: [(-500, -30), (500, 300)])], skippedBlocks: 0, text: nil)
+    let cut = PageRenderer.contentBounds(of: near, pageSize: size, edge: .ribbon)
+    // A Move export of strokes carried 26 units above the top by their
+    // text ends them flush against it.
+    #expect(cut.maxY == size.height, "\(cut)")
+    let farStroke = stroke(points: [(-500, -400), (500, 300)])
+    let far = RMPage(strokes: [farStroke], skippedBlocks: 0, text: nil)
+    let grown = PageRenderer.contentBounds(of: far, pageSize: size, edge: .ribbon)
+    let half = PageRenderer.InkEdge.ribbon.halfWidth(at: farStroke.points[0])
+    // A stroke 403 units above a PDF page grew its exported sheet by 453.
+    let expected = Double(size.height) + 400 + half + PageRenderer.InkEdge.foot
+    #expect(abs(Double(grown.maxY) - expected) < 0.01, "\(grown) vs \(expected)")
 }
 
 /// Renders "Кириллица" and expects a `/Font` resource and a file over half the size of the one for

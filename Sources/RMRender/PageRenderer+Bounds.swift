@@ -85,12 +85,14 @@ extension PageRenderer {
     /// What carries a sheet downwards is where the pen went, not how wide its
     /// band was: a stroke that ends on the last unit of the page puts half a
     /// ribbon past the edge, and an export does not grow the sheet for it. The
-    /// reach to either side is kept for the same reason.
+    /// reach to either side and upwards is kept for the same reason.
     private struct ContentExtent {
         /// The page and everything drawn beyond it, so far.
         var bounds: CGRect
         /// The deepest centreline point.
         var deepest: Double?
+        /// The highest centreline point.
+        var highest: Double?
         /// The leftmost centreline point.
         var leftmost: Double?
         /// The rightmost centreline point.
@@ -105,6 +107,7 @@ extension PageRenderer {
         /// Counts `location` into the reach of the centreline.
         mutating func reach(_ location: CGPoint) {
             deepest = min(deepest ?? location.y, location.y)
+            highest = max(highest ?? location.y, location.y)
             leftmost = min(leftmost ?? location.x, location.x)
             rightmost = max(rightmost ?? location.x, location.x)
         }
@@ -309,8 +312,7 @@ extension PageRenderer {
         // own, not an overhang. Cutting it there would give a page written
         // past its right edge a sheet 1139 wide with the canvas pressed to
         // the left, where exported PDFs show the same page centred on the
-        // square, 1458 wide. The top is
-        // cut whatever the ink did.
+        // square, 1458 wide. The top has a rule of its own, below.
         if case .ribbon = edge {
             if !squared, let leftmost = extent.leftmost, leftmost >= sheet.minX, extent.bounds.minX < sheet.minX {
                 extent.bounds.size.width -= sheet.minX - extent.bounds.minX
@@ -321,10 +323,13 @@ extension PageRenderer {
                 extent.bounds.size.width -= extent.bounds.maxX - sheet.maxX
             }
 
-            // The sheet never grows upwards: ink above the top is cut, as on
-            // a Move export whose strokes, carried 26 units above the top by
-            // the text they are anchored to, end flush against it.
-            if extent.bounds.maxY > sheet.maxY {
+            // The top mirrors the bottom: ink above it by more than the foot
+            // keeps the foot above its band, and nearer the top its overhang
+            // is cut. On exports, strokes 26 units above the top end flush
+            // against it, and a stroke 403 units above grows the sheet by 453.
+            if let highest = extent.highest, highest > sheet.maxY + InkEdge.foot {
+                extent.bounds.size.height += InkEdge.foot
+            } else if extent.bounds.maxY > sheet.maxY {
                 extent.bounds.size.height -= extent.bounds.maxY - sheet.maxY
             }
         }
