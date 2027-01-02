@@ -70,6 +70,7 @@ extension PageRenderer {
         var extent = ContentExtent(bounds: sheet)
         addStrokes(of: page, geometry: geometry, pageSize: pageSize, edge: edge, to: &extent)
         addImages(of: page, geometry: geometry, pageSize: pageSize, to: &extent)
+        extent.inkFloor = extent.bounds.minY
         addText(of: page, geometry: geometry, pageSize: pageSize, sheet: sheet, edge: edge, to: &extent)
         let squared = squareSideways(&extent, pageSize: pageSize, sheet: sheet, edge: edge)
         addFoot(&extent, sheet: sheet, edge: edge)
@@ -96,6 +97,12 @@ extension PageRenderer {
         var leftmost: Double?
         /// The rightmost centreline point.
         var rightmost: Double?
+        /// The lowest edge the ink and images reach, before the text adds
+        /// its own.
+        var inkFloor: Double?
+        /// The edge the typed text asks for under the ribbon rule, or nil
+        /// without text.
+        var textFloor: Double?
 
         /// Counts `location` into the reach of the centreline.
         mutating func reach(_ location: CGPoint) {
@@ -196,11 +203,9 @@ extension PageRenderer {
         // come back exactly a foot below themselves.
         switch edge {
         case .ribbon:
-            if bottom < sheet.minY - InkEdge.textFoot {
-                bounds = bounds.union(CGRect(x: bounds.minX, y: bottom - InkEdge.textFoot, width: 0, height: 0))
-            } else {
-                bounds = bounds.union(CGRect(x: bounds.minX, y: max(bottom, sheet.minY), width: 0, height: 0))
-            }
+            let floor = bottom < sheet.minY - InkEdge.textFoot ? bottom - InkEdge.textFoot : sheet.minY
+            extent.textFloor = floor
+            bounds = bounds.union(CGRect(x: bounds.minX, y: floor, width: 0, height: 0))
         case .uncut:
             // The same foot, with no threshold: a frame past the edge by
             // any amount carries the sheet.
@@ -260,19 +265,22 @@ extension PageRenderer {
         // adding one: while the ink is nearer the bottom than that, the page
         // already provides it, and only ink that would eat into the clearance
         // moves the edge.
+        //
+        // Ink near enough to the edge that the sheet does not move is cut,
+        // not accommodated. Without that the overhanging half-band would grow
+        // the page by its own width: a stroke 40 units below would come out
+        // 34 units too tall where the export gives the plain sheet. The typed
+        // text keeps the edge it asked for either way: strokes close to the
+        // sheet do not cut off text that runs past it. On a Move, a page of
+        // strokes inside the sheet and text to 1872.75 units exports to that
+        // depth.
         if case .ribbon = edge, let deepest = extent.deepest {
-            if deepest < sheet.minY - InkEdge.foot {
-                extent.bounds.origin.y -= InkEdge.foot
-                extent.bounds.size.height += InkEdge.foot
-            } else if extent.bounds.minY < sheet.minY {
-                // Near enough to the edge that the sheet does not move — so
-                // the ink that hangs over it is cut, not accommodated. Without
-                // this the overhanging half-band would grow the page by its
-                // own width: a stroke 40 units below would come out 34 units
-                // too tall where the export gives the plain sheet.
-                extent.bounds.size.height -= sheet.minY - extent.bounds.minY
-                extent.bounds.origin.y = sheet.minY
-            }
+            let inkFloor = extent.inkFloor ?? extent.bounds.minY
+            let carried = deepest < sheet.minY - InkEdge.foot ? inkFloor - InkEdge.foot : sheet.minY
+            let floor = min(carried, extent.textFloor ?? sheet.minY)
+            let top = extent.bounds.maxY
+            extent.bounds.origin.y = floor
+            extent.bounds.size.height = top - floor
         }
 
         // Uncut: the ribbon already reaches wherever the pen went; a sheet
@@ -304,8 +312,7 @@ extension PageRenderer {
         // own, not an overhang. Cutting it there would give a page written
         // past its right edge a sheet 1139 wide with the canvas pressed to
         // the left, where exported PDFs show the same page centred on the
-        // square, 1458 wide. The top is
-        // a different edge and keeps its rule either way.
+        // square, 1458 wide. The top has a rule of its own, below.
         if case .ribbon = edge {
             if !squared, let leftmost = extent.leftmost, leftmost >= sheet.minX, extent.bounds.minX < sheet.minX {
                 extent.bounds.size.width -= sheet.minX - extent.bounds.minX
@@ -316,7 +323,13 @@ extension PageRenderer {
                 extent.bounds.size.width -= extent.bounds.maxX - sheet.maxX
             }
 
-            if let highest = extent.highest, highest <= sheet.maxY, extent.bounds.maxY > sheet.maxY {
+            // The top mirrors the bottom: ink above it by more than the foot
+            // keeps the foot above its band, and nearer the top its overhang
+            // is cut. On exports, strokes 26 units above the top end flush
+            // against it, and a stroke 403 units above grows the sheet by 453.
+            if let highest = extent.highest, highest > sheet.maxY + InkEdge.foot {
+                extent.bounds.size.height += InkEdge.foot
+            } else if extent.bounds.maxY > sheet.maxY {
                 extent.bounds.size.height -= extent.bounds.maxY - sheet.maxY
             }
         }

@@ -494,12 +494,14 @@ func readsBoldRun() throws {
 @Test("Italic has marks of its own, not the same pair as bold")
 func readsItalicRun() throws {
     // Odd switches on and even switches off, but the numbers differ by face:
-    // were it one pair for both, italic would carry 1 and 2 as well.
+    // were it one pair for both, italic would carry 1 and 2 as well. Text
+    // typed after a mark carries a later counter, as on the tablet.
     let page = try RMParser.parsePage(
         makeTextPage(records: [
             TextRecord(id: (1, 10), left: (0, 0), text: "ab"),
             TextRecord(id: (1, 50), left: (1, 11), faceMark: 3),  // italic on
-            TextRecord(id: (1, 20), left: (1, 50), text: "cd"),
+            TextRecord(id: (1, 60), left: (1, 50), text: "cd"),
+            TextRecord(id: (1, 70), left: (1, 61), faceMark: 4),  // italic off
         ])
     )
     let text = try #require(page.text)
@@ -507,14 +509,15 @@ func readsItalicRun() throws {
     #expect(text.faces[0] == [FaceRun(range: 2..<4, bold: false, italic: true)])
 }
 
-/// Parses two lines "ab" and "cd" with bold switched on and never off and expects a bold run over
-/// 0..<2 on each line and no run beyond it.
-@Test("A face that is never switched off runs to the end of the line, and no further")
+/// Parses two lines "ab" and "cd" with bold switched on before them and off after them and expects
+/// a bold run over 0..<2 on each line.
+@Test("A face across a line break is one run on each line")
 func faceEndsWithTheLine() throws {
     let page = try RMParser.parsePage(
         makeTextPage(records: [
-            TextRecord(id: (1, 50), left: (0, 0), faceMark: 1),
-            TextRecord(id: (1, 10), left: (1, 50), text: "ab\ncd"),
+            TextRecord(id: (1, 5), left: (0, 0), faceMark: 1),
+            TextRecord(id: (1, 10), left: (1, 5), text: "ab\ncd"),
+            TextRecord(id: (1, 20), left: (1, 14), faceMark: 2),
         ])
     )
     let text = try #require(page.text)
@@ -524,6 +527,21 @@ func faceEndsWithTheLine() throws {
     // the start of its own line.
     #expect(text.faces[0] == [FaceRun(range: 0..<2, bold: true, italic: false)])
     #expect(text.faces[1] == [FaceRun(range: 0..<2, bold: true, italic: false)])
+}
+
+/// Parses "ab" after a bold-on mark that nothing switches off and expects no face run.
+@Test("A face switched on and never off sets nothing, as on the tablet")
+func unclosedFaceSetsNothing() throws {
+    let page = try RMParser.parsePage(
+        makeTextPage(records: [
+            TextRecord(id: (1, 5), left: (0, 0), faceMark: 1),
+            TextRecord(id: (1, 10), left: (1, 5), text: "ab"),
+        ])
+    )
+    let text = try #require(page.text)
+
+    #expect(text.lines == ["ab"])
+    #expect((text.faces[0] ?? []).isEmpty)
 }
 
 /// `tag 1` is not the whole style. Two paragraphs both carrying 3 are drawn by

@@ -846,6 +846,45 @@ func typedTextKeepsAFootBelowItsFrame() throws {
     #expect(abs(bottom - (frame + PageRenderer.InkEdge.textFoot)) < 0.01, "\(bottom) vs \(frame)")
 }
 
+/// Adds a stroke inside the sheet to forty lines of text and expects the sheet's bottom to stay at
+/// the text frame's bottom plus `InkEdge.textFoot`.
+@Test("Strokes inside the sheet do not cut off typed text that runs past it")
+func strokesInsideKeepTypedTextPastTheSheet() throws {
+    let typed = typedPage(lines: Array(repeating: "line", count: 40))
+    let page = RMPage(
+        strokes: [stroke(points: [(-500, 300), (500, 900)])], skippedBlocks: 0, text: typed.text
+    )
+    let text = try #require(page.text)
+    let frame = try #require(TextGeometry(text, pageSize: PageRenderer.defaultPageSize).frameBottom)
+    #expect(frame > Double(PageRenderer.defaultPageSize.height), "the text must run past the sheet")
+    let bounds = PageRenderer.contentBounds(
+        of: page, pageSize: PageRenderer.defaultPageSize, edge: .ribbon
+    )
+    // A Move export of such a page ends where the text does, not at the
+    // bottom of the sheet the strokes stay inside.
+    let bottom = Double(PageRenderer.defaultPageSize.height - bounds.minY)
+    #expect(abs(bottom - (frame + PageRenderer.InkEdge.textFoot)) < 0.01, "\(bottom) vs \(frame)")
+}
+
+/// Puts a stroke 30 units above the page and expects the ribbon sheet to start at the page's top, then
+/// 400 units above and expects the sheet to reach the stroke's band plus `InkEdge.foot`.
+@Test("Ink above the top is cut within the foot and grows the sheet beyond it")
+func inkAboveTheTopMirrorsTheBottom() {
+    let size = PageRenderer.defaultPageSize
+    let near = RMPage(strokes: [stroke(points: [(-500, -30), (500, 300)])], skippedBlocks: 0, text: nil)
+    let cut = PageRenderer.contentBounds(of: near, pageSize: size, edge: .ribbon)
+    // A Move export of strokes carried 26 units above the top by their
+    // text ends them flush against it.
+    #expect(cut.maxY == size.height, "\(cut)")
+    let farStroke = stroke(points: [(-500, -400), (500, 300)])
+    let far = RMPage(strokes: [farStroke], skippedBlocks: 0, text: nil)
+    let grown = PageRenderer.contentBounds(of: far, pageSize: size, edge: .ribbon)
+    let half = PageRenderer.InkEdge.ribbon.halfWidth(at: farStroke.points[0])
+    // A stroke 403 units above a PDF page grew its exported sheet by 453.
+    let expected = Double(size.height) + 400 + half + PageRenderer.InkEdge.foot
+    #expect(abs(Double(grown.maxY) - expected) < 0.01, "\(grown) vs \(expected)")
+}
+
 /// Renders "Кириллица" and expects a `/Font` resource and a file over half the size of the one for
 /// the Latin "Kirillitsa".
 @Test("Cyrillic survives the way to the PDF")
