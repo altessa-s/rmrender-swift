@@ -866,6 +866,17 @@ func strokesInsideKeepTypedTextPastTheSheet() throws {
     #expect(abs(bottom - (frame + PageRenderer.InkEdge.textFoot)) < 0.01, "\(bottom) vs \(frame)")
 }
 
+/// Puts a stroke 30 units above the page and expects the ribbon sheet to start at the page's top.
+@Test("Ink above the top is cut: the sheet never grows upwards")
+func inkAboveTheTopIsCut() {
+    let page = RMPage(strokes: [stroke(points: [(-500, -30), (500, 300)])], skippedBlocks: 0, text: nil)
+    let size = PageRenderer.defaultPageSize
+    let bounds = PageRenderer.contentBounds(of: page, pageSize: size, edge: .ribbon)
+    // A Move export of strokes carried above the top by their text ends
+    // them flush against it.
+    #expect(bounds.maxY == size.height, "\(bounds)")
+}
+
 /// Renders "Кириллица" and expects a `/Font` resource and a file over half the size of the one for
 /// the Latin "Kirillitsa".
 @Test("Cyrillic survives the way to the PDF")
